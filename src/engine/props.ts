@@ -23,7 +23,6 @@ export class FruitView {
   readonly group = new THREE.Group();
   private ball: THREE.Mesh;
   private iris: THREE.Mesh;
-  private light: THREE.PointLight;
   private t = 0;
 
   constructor(color = 0x2a8f4a) {
@@ -41,9 +40,6 @@ export class FruitView {
     this.iris.add(pupil);
     this.ball.add(this.iris);
     this.group.add(this.ball);
-    this.light = new THREE.PointLight(0xffd0a0, 3, 5, 2);
-    this.light.position.y = 0.2;
-    this.group.add(this.light);
     this.group.visible = false;
   }
 

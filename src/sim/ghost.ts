@@ -226,6 +226,8 @@ export interface AIContext {
   memory: number; // segundos que recuerdan la ultima posicion
   searchTime: number; // segundos buscando alrededor de la ultima posicion
   viewCells: number;
+  /** Cuanto destaca el jugador (0..1): con la linterna apagada lo ven desde mas cerca. Por defecto 1. */
+  exposure?: number;
   fovCos: number; // coseno del semiangulo de vision
   hearCells: number;
   /** 0 sin tacticas, 1 pinza al ver al jugador, 2 ademas prediccion de huida (por defecto 2). */

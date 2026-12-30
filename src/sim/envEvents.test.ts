@@ -130,4 +130,25 @@ describe("Eventos Ambientales Dinámicos", () => {
     expect(normalSim.envScale).toBeLessThan(nightmareSim.envScale);
     expect(nightmareSim.envScale).toBeLessThanOrEqual(oneLifeSim.envScale);
   });
+
+  it("tras muchos cambios de pasillo ningun fantasma, patrulla ni punto queda dentro de un muro", () => {
+    for (const level of CAMPAIGN) {
+      const sim = new Simulation({ level, difficulty: DIFFICULTIES.nightmare });
+      const center = sim.maze.nearestWalkable([Math.floor(sim.maze.W / 2), Math.floor(sim.maze.H / 2)]);
+      const cw = sim.maze.cellToWorld(center[0], center[1]);
+      for (let i = 0; i < 25; i++) {
+        sim.player.x = cw.x; sim.player.z = cw.z; sim.player.invuln = 99;
+        for (let k = 0; k < 12; k++) sim.update(0.05, NO_INPUT);
+        sim.tryMazeShift(true);
+        for (const g of sim.ghosts) {
+          expect(sim.maze.isWalkable(g.cx, g.cy)).toBe(true);
+          if (g.moving) expect(sim.maze.isWalkable(g.cx + g.dx, g.cy + g.dy)).toBe(true);
+        }
+        for (const q of sim.patrolWaypoints) expect(sim.maze.isWalkable(q[0], q[1])).toBe(true);
+        for (let y = 0; y < sim.maze.H; y++) for (let x = 0; x < sim.maze.W; x++) {
+          if (sim.dotGrid[y * sim.maze.W + x]) expect(sim.maze.ch(x, y)).not.toBe("#");
+        }
+      }
+    }
+  });
 });

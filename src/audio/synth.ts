@@ -93,6 +93,8 @@ export class Synth {
   readonly analyser: AnalyserNode;
   /** Paso bajo maestro (ver `muffle`). */
   readonly lp: BiquadFilterNode;
+  /** Ultimo nodo antes de la salida (se desconecta al sustituir el grafo sin cerrar el contexto). */
+  private readonly clip: WaveShaperNode;
   private volume = 0.8;
   private muted = false;
   /** Multiplicador de mezcla temporal para el efecto en curso (ver tabla MIX del motor). */
@@ -131,7 +133,7 @@ export class Synth {
     this.comp.attack.value = 0.002;
     this.comp.release.value = 0.08;
     // limitador suave (tanh) tras el compresor: evita el recorte digital en los gritos
-    const clip = ctx.createWaveShaper();
+    const clip = this.clip = ctx.createWaveShaper();
     const curve = new Float32Array(1024) as Float32Array<ArrayBuffer>;
     for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(((i * 2) / (curve.length - 1) - 1) * 1.15) / Math.tanh(1.15);
     clip.curve = curve;
@@ -179,6 +181,14 @@ export class Synth {
     this.pink = noise.pink;
     this.brown = noise.brown;
     if (opts.samples !== false) this.loadSamples();
+  }
+
+  /** Retira este grafo de la salida sin cerrar el contexto: lo sustituye otro sobre el mismo AudioContext ya desbloqueado. */
+  detach(): void {
+    if (this.muffleTimer !== null) { clearTimeout(this.muffleTimer); this.muffleTimer = null; }
+    for (const n of [this.master, this.lp, this.comp, this.clip, this.reverbReturn, this.reverb, this.sfx, this.amb, this.music, this.voice]) {
+      try { n.disconnect(); } catch { /* ya desconectado */ }
+    }
   }
 
   private samples = new Map<SampleId, AudioBuffer>();

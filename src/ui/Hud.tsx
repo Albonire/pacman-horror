@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useRef } from "react";
 import { triggerTapHaptics } from "../engine/haptics";
 import type { Input } from "../engine/input";
+import { Ico } from "./icons";
 
 interface HudProps {
   radarRef: React.RefObject<HTMLCanvasElement | null>;
@@ -289,48 +290,61 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
         <div className="hud-col-center">
           <div className="hud-label" data-hud="level">NIVEL</div>
           <div className="hud-nodes" data-hud="nodes">NODOS 000</div>
-          <div className="hud-fruit" data-hud="fruit" />
+          {/* todo lo de abajo aparece y desaparece en el flujo: nunca se pisan entre si */}
+          <div className="hud-streak" data-hud="streak" data-on="0">
+            <span data-hud="streakMult">RACHA x1</span>
+            <div className="streak-bar"><i data-hud="streakTime" /><b data-hud="streakNext" /></div>
+          </div>
+          <div className="hud-power" data-hud="power" data-on="0">
+            <div className="hud-label"><span>PODER</span><span className="wide-only"> · ELLOS TIENEN MIEDO</span></div>
+            <div className="track"><div className="fill" data-hud="powerFill" style={{ width: "100%" }} /></div>
+          </div>
+          <div className="hud-fruit" data-hud="fruit" data-on="0" />
+          <div className="hud-exit" data-hud="exitArrow" data-on="0"><i /></div>
         </div>
         <div className="hud-col-right">
           <div className="hud-label">VIDAS</div>
           <div className="hud-lives" data-hud="lives" />
           <div className="hud-label hud-cam-label" data-hud="cam">1ª PERSONA [C]</div>
-          <div className="hud-mute" data-hud="mute">SILENCIADO [M]</div>
+          <div className="hud-mute" data-hud="mute">SILENCIADO<span className="hud-key"> [M]</span></div>
         </div>
-      </div>
-
-      {/* poder */}
-      <div className="hud-power" data-hud="power">
-        <div className="hud-label" style={{ color: "#b4c2ff" }}>PODER · ELLOS TIENEN MIEDO</div>
-        <div className="track"><div className="fill" data-hud="powerFill" style={{ width: "100%" }} /></div>
       </div>
 
       {/* barras de estado */}
       <div className="hud-bars">
         <div className="hud-bar-group">
-          <div className="hud-label" data-hud="batteryLabel">RESPLANDOR [F]</div>
+          <div className="hud-label" data-hud="batteryLabel">
+            LINTERNA<span className="hud-key"> [F]</span>
+            <svg className="hud-eye" data-hud="eye" viewBox="0 0 32 20" aria-hidden="true">
+              <path className="eye-lid" d="M1 10 Q16 -5 31 10 Q16 25 1 10 Z" />
+              <circle className="eye-iris" cx="16" cy="10" r="4.6" />
+            </svg>
+          </div>
           <div className="bar"><div data-hud="battery" /></div>
         </div>
         <div className="hud-bar-group">
-          <div className="hud-label" data-hud="staminaLabel">ALIENTO [SHIFT]</div>
+          <div className="hud-label" data-hud="staminaLabel">ALIENTO<span className="hud-key"> [SHIFT]</span></div>
           <div className="bar bar-stamina"><div data-hud="stamina" /></div>
         </div>
         <div className="hud-bar-group">
-          <div className="hud-label">MORDISCO [X]</div>
+          <div className="hud-label">MORDISCO<span className="hud-key"> [X]</span></div>
           <div className="bar bar-bite"><div data-hud="bite" /></div>
         </div>
       </div>
 
       <div className="hud-msg" data-hud="message" />
+      <div className="hud-tape" data-hud="tape" data-on="0">
+        <div className="hud-tape-head"><i /><span data-hud="tapeHead">CINTA</span></div>
+        <p data-hud="tapeText" />
+      </div>
       <div className="hud-hint" data-hud="hint" />
-      <div className="hud-exit" data-hud="exitArrow"><i /></div>
       <div className="hud-cross" data-hud="crosshair" />
       <div className="hud-hide" data-hud="hide">
         <div
           className="hud-heart"
           data-hud="heartGame"
           data-touch-ui="1"
-          {...holdBtnProps((active) => getInput()?.setTouchSonar(active))}
+          {...holdBtnProps((active) => getInput?.()?.setTouchSonar(active))}
         >
           <div className="hud-heart-head">
             <span data-hud="hideTitle">ESCONDITE</span>
@@ -361,27 +375,27 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
             type="button"
             className="touch-btn touch-btn-util"
             aria-label="Pausar partida"
-            {...tapBtnProps(() => getInput()?.triggerPause())}
+            {...tapBtnProps(() => getInput?.()?.triggerPause())}
           >
-            <span className="touch-icon">II</span>
+            <Ico name="pause" />
             <span className="touch-sub">PAUSA</span>
           </button>
           <button
             type="button"
             className="touch-btn touch-btn-util"
             aria-label="Cambiar cámara"
-            {...tapBtnProps(() => getInput()?.triggerCamera())}
+            {...tapBtnProps(() => getInput?.()?.triggerCamera())}
           >
-            <span className="touch-icon">1ª/3ª</span>
+            <Ico name="camera" />
             <span className="touch-sub">CÁMARA</span>
           </button>
           <button
             type="button"
             className="touch-btn touch-btn-util"
             aria-label="Mirar atrás"
-            {...holdBtnProps((active) => getInput()?.setTouchLookBack(active))}
+            {...holdBtnProps((active) => getInput?.()?.setTouchLookBack(active))}
           >
-            <span className="touch-icon">↺</span>
+            <Ico name="back" />
             <span className="touch-sub">ATRÁS</span>
           </button>
         </div>
@@ -412,10 +426,10 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
           <button
             type="button"
             className="touch-btn touch-btn-interact"
-            aria-label="Interactuar o esconderse"
-            {...tapBtnProps(() => getInput()?.triggerInteract())}
+            aria-label="Usar, esconderse o recoger"
+            {...tapBtnProps(() => getInput?.()?.triggerInteract())}
           >
-            <span className="touch-icon">E</span>
+            <Ico name="hand" />
             <span className="touch-sub" data-hud="touchInteractLabel">USAR</span>
           </button>
 
@@ -424,9 +438,9 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
               type="button"
               className="touch-btn touch-btn-light"
               aria-label="Alternar linterna"
-              {...tapBtnProps(() => getInput()?.triggerLight())}
+              {...tapBtnProps(() => getInput?.()?.triggerLight())}
             >
-              <span className="touch-icon">☀</span>
+              <Ico name="light" />
               <span className="touch-sub">LUZ</span>
             </button>
 
@@ -434,9 +448,9 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
               type="button"
               className="touch-btn touch-btn-bite"
               aria-label="Morder"
-              {...tapBtnProps(() => getInput()?.triggerBite())}
+              {...tapBtnProps(() => getInput?.()?.triggerBite())}
             >
-              <span className="touch-icon">X</span>
+              <Ico name="bite" />
               <span className="touch-sub">MORDER</span>
             </button>
 
@@ -444,9 +458,9 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
               type="button"
               className="touch-btn touch-btn-sprint"
               aria-label="Correr"
-              {...holdBtnProps((active) => getInput()?.setTouchSprint(active))}
+              {...holdBtnProps((active) => getInput?.()?.setTouchSprint(active))}
             >
-              <span className="touch-icon">»</span>
+              <Ico name="run" />
               <span className="touch-sub">CORRER</span>
             </button>
 
@@ -454,9 +468,9 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
               type="button"
               className="touch-btn touch-btn-sonar"
               aria-label="Sonar o ritmo del corazón"
-              {...holdBtnProps((active) => getInput()?.setTouchSonar(active))}
+              {...holdBtnProps((active) => getInput?.()?.setTouchSonar(active))}
             >
-              <span className="touch-icon">◎</span>
+              <Ico name="sonar" />
               <span className="touch-sub" data-hud="touchSonarLabel">SONAR</span>
             </button>
           </div>

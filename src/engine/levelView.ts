@@ -7,7 +7,9 @@ import { Surface } from "../gfx/texkit";
 import type { ThemeTextures, ThemeVisual } from "../gfx/themes";
 import { mulberry32 } from "../sim/rng";
 import type { Simulation } from "../sim/simulation";
-import { surfaceMaterial, sharedUniforms, withTime } from "./materials";
+import { haloMaterial, surfaceMaterial, sharedUniforms, withTime } from "./materials";
+import { applyLightField, LightField, type FieldOptions } from "./lightField";
+import type { PropLamp } from "./propsBuilder";
 import { InteractViews } from "./interactViews";
 import { buildDecals, DECALS } from "./decals";
 import { buildProps } from "./propsBuilder";
@@ -35,7 +37,7 @@ interface FixtureState {
 export interface PelletView {
   group: THREE.Group;
   core: THREE.Mesh;
-  halo: THREE.Mesh;
+  halo: THREE.Sprite;
   rings: THREE.Mesh[];
   x: number;
   z: number;
@@ -46,6 +48,7 @@ export interface PelletView {
 export interface LevelViewUpdate {
   time: number;
   dt: number;
+  /** Posicion de la camara: las luminarias se atenuan al pasar por debajo. */
   playerX: number;
   playerZ: number;
   lightsMul: number; // 0 = apagon
@@ -61,8 +64,6 @@ export interface LevelViewUpdate {
   steamVents?: readonly { state: "idle" | "warning" | "erupting" }[];
   /** Fantasmas peligrosos: apagan y hacen parpadear las luminarias cercanas. */
   ghosts: readonly { x: number; z: number }[];
-  /** Escondite ocupado (indice) o -1. */
-  hiddenIndex: number;
 }
 
 function disposeMaterial(m: THREE.Material): void {
@@ -83,15 +84,23 @@ function disposeObject(o: THREE.Object3D): void {
   });
 }
 
+/** Luz en el suelo bajo una luminaria por unidad de `fixtureIntensity` del tema. */
+const FIXTURE_GAIN = 0.12;
+
+/** Coste del campo de luz segun la calidad (ver `lightField.ts`). */
+export function fieldOptions(q: Quality): FieldOptions {
+  return { dir: true, steps: q === "high" ? 6 : q === "medium" ? 4 : 3 };
+}
+
 export class LevelView {
   readonly group = new THREE.Group();
   readonly theme: ThemeVisual;
   readonly exit: ExitView;
   readonly pellets: PelletView[] = [];
-  readonly fixtureLights: THREE.PointLight[] = [];
+  /** Mapa de luz del nivel: lo alimentan luminarias, pellets, puerta y objetos; el Game anade fantasmas y linterna. */
+  readonly field: LightField;
   readonly fixtures: FixtureState[] = [];
   private interact: InteractViews;
-  readonly dust: THREE.Points;
 
   private dots: THREE.InstancedMesh;
   private dotIndex = new Map<number, number>();
@@ -100,16 +109,22 @@ export class LevelView {
   private curtains: THREE.Mesh[] = [];
   private tmpM = new THREE.Matrix4();
   private zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
-  private lightOrder: number[] = [];
-  private poolSize: number;
-  private dustBase: Float32Array;
-  private lastOrderT = -1;
+  private lamps: PropLamp[] = [];
+  private decals: THREE.Group;
+  private steamSpots: { x: number; z: number }[] = [];
+  private readonly pelletGlow = new THREE.Color(0xffa22e);
+  private readonly warnGlow = new THREE.Color(0xffa030);
+  private readonly eruptGlow = new THREE.Color(0xff5a2a);
+  private readonly fieldGain: number;
+  private readonly deadGlow: number;
   private walls: THREE.Mesh;
   private wallMat: THREE.MeshStandardMaterial;
   private waterMat: THREE.MeshStandardMaterial | null = null;
   private waterNormal: THREE.Texture | null = null;
   private screens: THREE.MeshBasicMaterial[] = [];
   private glands: THREE.Mesh[] = [];
+  private exitSeen = false;
+  private exitCell: readonly [number, number];
   private steamValveMats: THREE.MeshBasicMaterial[] = [];
   /** Salidas de vapor (Subsuelo): el Game emite humo desde aqui. */
   vents: { x: number; z: number }[] = [];
@@ -118,8 +133,11 @@ export class LevelView {
     this.theme = theme;
     const { maze } = sim;
     const mazeW = maze.worldWidth, mazeD = maze.worldDepth;
-    this.poolSize = quality === "high" ? 8 : quality === "medium" ? 5 : 2;
     const lite = quality === "low";
+    this.field = new LightField(maze);
+    this.field.bind();
+    this.fieldGain = theme.fixtureIntensity * FIXTURE_GAIN;
+    this.deadGlow = theme.fixtureStyle === "orb" ? 0.16 : 0.05; // un orbe muerto no debe verse como un agujero negro
 
     // ---- suelo y techo ----
     const margin = CELL * 2;
@@ -166,12 +184,14 @@ export class LevelView {
     }
 
     // ---- decals y utileria ----
-    this.group.add(buildDecals(sim, DECALS[theme.id] ?? [], quality === "low" ? 0.6 : 1));
+    this.decals = buildDecals(sim, DECALS[theme.id] ?? [], quality === "low" ? 0.6 : 1);
+    this.group.add(this.decals);
     const props = buildProps(sim, theme.id);
     this.group.add(props.group);
     this.screens = props.screens;
     this.vents = props.vents;
     this.glands = props.glands;
+    this.lamps = props.lamps;
     this.interact = new InteractViews(sim);
     this.group.add(this.interact.group);
     this.buildSteamValves(sim);
@@ -202,14 +222,14 @@ export class LevelView {
     this.buildFixtures(sim, theme);
 
     // ---- puntos ----
-    const dotGeo = new THREE.SphereGeometry(0.1, 12, 10);
-    const dotMat = new THREE.MeshStandardMaterial({ color: COLORS.dot, emissive: COLORS.dot, emissiveIntensity: 2.4, roughness: 0.35 });
+    const dotGeo = new THREE.SphereGeometry(0.085, 12, 10);
+    const dotMat = new THREE.MeshStandardMaterial({ color: COLORS.dot, emissive: COLORS.dot, emissiveIntensity: 0.9, roughness: 0.32 });
     withTime(dotMat, `
       #ifdef USE_INSTANCING
         float ph = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 1.3;
         transformed.y += sin(uTime * 2.2 + ph) * 0.045;
         transformed *= 0.92 + 0.08 * sin(uTime * 3.0 + ph);
-      #endif`, "dots");
+      #endif`, "dots", true);
     const cells: number[] = [];
     for (let y = 0; y < maze.H; y++) for (let x = 0; x < maze.W; x++) if (sim.dotGrid[y * maze.W + x]) cells.push(y * maze.W + x);
     this.dots = new THREE.InstancedMesh(dotGeo, dotMat, cells.length);
@@ -228,26 +248,17 @@ export class LevelView {
     for (const p of sim.pellets) this.pellets.push(this.makePellet(p.x, p.z));
 
     // ---- salida ----
+    this.exitCell = maze.exit;
     this.exit = makeExitDoor(maze, theme);
     this.group.add(this.exit.group);
 
-    // ---- polvo ----
-    const count = quality === "low" ? 120 : 280;
-    const dg = new THREE.BufferGeometry();
-    const dp = new Float32Array(count * 3);
-    const rng = mulberry32(sim.level.seed);
-    for (let i = 0; i < count; i++) {
-      dp[i * 3] = (rng() - 0.5) * mazeW;
-      dp[i * 3 + 1] = rng() * WALL_H;
-      dp[i * 3 + 2] = (rng() - 0.5) * mazeD;
-    }
-    this.dustBase = dp.slice();
-    dg.setAttribute("position", new THREE.BufferAttribute(dp, 3));
-    this.dust = new THREE.Points(dg, new THREE.PointsMaterial({
-      size: 0.035, color: 0xffeccc, transparent: true, opacity: 0.38, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
-    }));
-    this.dust.frustumCulled = false;
-    this.group.add(this.dust);
+    if (theme.lift) for (const m of [floor, ceil, walls]) (m.material as THREE.MeshStandardMaterial).color.setScalar(theme.lift);
+    // todo lo que tiene material estandar recibe el campo de luz. En calidad baja las superficies grandes hacen una
+    // sola consulta; los objetos (pocos pixeles) deducen siempre la direccion de la luz para no verse planos
+    const opt = fieldOptions(quality);
+    const big: FieldOptions = lite ? { dir: false, steps: opt.steps } : opt;
+    for (const m of [floor, ceil, walls]) applyLightField(m, big);
+    applyLightField(this.group, opt);
   }
 
   private buildFixtures(sim: Simulation, theme: ThemeVisual): void {
@@ -308,24 +319,18 @@ export class LevelView {
     this.group.add(frame, glow);
     this.fixtureMesh = glow;
 
-    for (let i = 0; i < this.poolSize; i++) {
-      const l = new THREE.PointLight(theme.fixtureColor, 0, theme.fixtureDistance, 2);
-      l.position.set(0, WALL_H - 0.4, 0);
-      this.group.add(l);
-      this.fixtureLights.push(l);
-    }
-    this.lightOrder = spots.map((_, i) => i);
+    this.field.setFixtures(spots);
   }
 
   private makePellet(x: number, z: number): PelletView {
     const group = new THREE.Group();
     group.position.set(x, 0, z);
-    const coreMat = new THREE.MeshStandardMaterial({ color: 0xffe6a0, emissive: 0xffb02e, emissiveIntensity: 3.2, roughness: 0.3 });
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.28, 20, 16), coreMat);
+    const coreMat = new THREE.MeshStandardMaterial({ color: 0xffe6a0, emissive: 0xffa022, emissiveIntensity: 1.25, roughness: 0.25 });
+    withTime(coreMat, "", "pellet", true);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 18), coreMat);
     core.position.y = 0.75;
     group.add(core);
-    const haloMat = new THREE.MeshBasicMaterial({ color: 0xff9a1e, transparent: true, opacity: 0.18, depthWrite: false, blending: THREE.AdditiveBlending });
-    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), haloMat);
+    const halo = new THREE.Sprite(haloMaterial(0xff8a1e, 0.5));
     halo.position.y = 0.75;
     group.add(halo);
     const rings: THREE.Mesh[] = [];
@@ -353,6 +358,7 @@ export class LevelView {
     const gaugeGeo = new THREE.SphereGeometry(0.055, 8, 6);
 
     for (const v of sim.steamVents) {
+      this.steamSpots.push({ x: v.x + v.wall[0] * 0.5, z: v.z + v.wall[1] * 0.5 });
       const g = new THREE.Group();
       const wx = v.x + v.wall[0] * (CELL * 0.43);
       const wz = v.z + v.wall[1] * (CELL * 0.43);
@@ -378,9 +384,23 @@ export class LevelView {
   }
 
   /** Reconstruye la malla 3D de muros cuando un pasillo cambia de estructura (geometria no euclidiana). */
-  rebuildWalls(maze: Simulation["maze"]): void {
+  rebuildWalls(maze: Simulation["maze"], changed: readonly (readonly [number, number])[] = []): void {
+    this.field.refresh(changed);
     this.walls.geometry.dispose();
     this.walls.geometry = buildWallGeometry(maze, { withConnectors: true });
+    // lo que colgaba de un muro que ya no esta (o quedo dentro de uno nuevo) desaparece con el
+    const cells = new Set(changed.map(([x, y]) => y * maze.W + x));
+    const inChanged = (x: number, z: number) => { const [cx, cy] = maze.worldToCell(x, z); return cells.has(cy * maze.W + cx); };
+    this.lamps = this.lamps.filter((l) => !inChanged(l.x, l.z));
+    for (const m of this.decals.children as THREE.InstancedMesh[]) {
+      for (let i = 0; i < m.count; i++) {
+        m.getMatrixAt(i, this.tmpM);
+        const e = this.tmpM.elements, len = Math.hypot(e[8], e[10]) || 1;
+        if (!inChanged(e[12] - (e[8] / len) * 0.2, e[14] - (e[10] / len) * 0.2)) continue;
+        m.setMatrixAt(i, this.zeroM);
+        m.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   /** Reubica un nodo si un cambio de pasillo lo traslado a la nueva abertura. */
@@ -408,18 +428,28 @@ export class LevelView {
 
   update(u: LevelViewUpdate): void {
     sharedUniforms.uTime.value = u.time;
-    this.interact.update(u.time, u.zoneLit, u.hiddenIndex);
     const t = u.time;
+    const field = this.field;
+    field.begin();
+    if (u.exitUnlocked && !this.exitSeen) { this.exitSeen = true; field.refresh([this.exitCell]); }
+    this.interact.update(u.time, u.zoneLit, field);
+    for (const l of this.lamps) {
+      const flick = l.screen >= 0 ? 0.45 + 0.55 * this.screens[l.screen].color.r : 1;
+      field.add(l.x, l.z, l.color, l.level * flick * (0.35 + 0.65 * u.lightsMul));
+    }
 
     if (u.steamVents) {
       for (let i = 0; i < this.steamValveMats.length && i < u.steamVents.length; i++) {
         const st = u.steamVents[i].state;
         const m = this.steamValveMats[i];
+        const spot = this.steamSpots[i];
         if (st === "erupting") {
           m.color.setHex(0xff4818);
+          field.add(spot.x, spot.z, this.eruptGlow, 0.34);
         } else if (st === "warning") {
-          const blink = Math.sin(t * 28 + i) > 0 ? 0xffb020 : 0x552208;
-          m.color.setHex(blink);
+          const on = Math.sin(t * 28 + i) > 0;
+          m.color.setHex(on ? 0xffb020 : 0x552208);
+          if (on) field.add(spot.x, spot.z, this.warnGlow, 0.3);
         } else {
           m.color.setHex(0x3a281c);
         }
@@ -475,33 +505,16 @@ export class LevelView {
       }
       if (u.powered) lv = lv * 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(t * 9 + f.phase));
       f.level = lv;
+      field.addFixture(i, f.color, lv * this.fieldGain);
       if (mesh) {
         // la luminaria se atenua al acercarse a la camara: evita el disco blanco que satura el bloom
         const dx = f.x - u.playerX, dz = f.z - u.playerZ;
         const near = Math.min(1, Math.max(0, (Math.sqrt(dx * dx + dz * dz) - 1.0) / 3.6));
         const nearGain = 0.28 + 0.72 * near * near * (3 - 2 * near);
-        mesh.setColorAt(i, this.fixtureCol.copy(f.color).multiplyScalar(f.dead ? 0.05 : 0.05 + lv * 2.2 * nearGain));
+        mesh.setColorAt(i, this.fixtureCol.copy(f.color).multiplyScalar(f.dead ? this.deadGlow : 0.05 + lv * 2.2 * nearGain));
       }
     }
     if (mesh && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-
-    // pool de luces: las N luminarias mas cercanas al jugador
-    if (t - this.lastOrderT > 0.1) {
-      this.lastOrderT = t;
-      const px = u.playerX, pz = u.playerZ;
-      const fx = this.fixtures;
-      // las luminarias apagadas o rotas no ocupan un hueco del reparto de luces
-      const key = (i: number): number => (fx[i].x - px) ** 2 + (fx[i].z - pz) ** 2 + (fx[i].dead || fx[i].level < 0.02 ? 1e5 : 0);
-      this.lightOrder.sort((a, b) => key(a) - key(b));
-    }
-    for (let k = 0; k < this.fixtureLights.length; k++) {
-      const f = this.fixtures[this.lightOrder[k]];
-      const l = this.fixtureLights[k];
-      if (!f) { l.intensity = 0; continue; }
-      l.position.set(f.x, WALL_H - 0.4, f.z);
-      l.color.copy(f.color);
-      l.intensity = this.theme.fixtureIntensity * f.level;
-    }
 
     // pellets
     for (const p of this.pellets) {
@@ -514,7 +527,8 @@ export class LevelView {
       const pulse = 1 + 0.12 * Math.sin(t * 4.2);
       p.core.scale.setScalar(pulse);
       p.core.position.y = 0.75 + Math.sin(t * 1.7) * 0.06;
-      p.halo.scale.setScalar(1 + 0.2 * Math.sin(t * 3.1 + 1));
+      p.halo.scale.setScalar(1.9 + 0.25 * Math.sin(t * 3.1 + 1));
+      this.field.add(p.x, p.z, this.pelletGlow, 0.62 + 0.14 * Math.sin(t * 4.2));
       p.rings[0].rotation.z = t * 1.2;
       p.rings[1].rotation.z = -t * 0.9;
     }
@@ -535,22 +549,14 @@ export class LevelView {
     for (let i = 0; i < this.glands.length; i++) this.glands[i].scale.setScalar(1 + 0.18 * Math.sin(t * 2.1 + i));
     if (this.waterNormal) this.waterNormal.offset.set(t * 0.012, t * 0.007);
 
-    // polvo
-    const pos = this.dust.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const base = this.dustBase;
-    for (let i = 0; i < pos.count; i++) {
-      pos.array[i * 3] = base[i * 3] + Math.sin(t * 0.15 + i) * 0.4;
-      pos.array[i * 3 + 1] = ((base[i * 3 + 1] + t * 0.05 * (1 + (i % 3) * 0.4)) % WALL_H);
-      pos.array[i * 3 + 2] = base[i * 3 + 2] + Math.cos(t * 0.12 + i * 1.3) * 0.4;
-    }
-    pos.needsUpdate = true;
-
     this.exit.update(u.dt, u.exitUnlocked, t);
+    field.add(this.exit.glow.x, this.exit.glow.z, this.exit.glow.color, this.exit.glow.level);
   }
 
   dispose(): void {
     disposeObject(this.group);
     this.group.clear();
     this.waterNormal?.dispose();
+    this.field.dispose();
   }
 }

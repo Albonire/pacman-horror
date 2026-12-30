@@ -16,6 +16,8 @@ interface Prop {
   collide: boolean;
   /** Distancia de la pared (colgados en la pared: se ignora la profundidad). */
   wall?: boolean;
+  /** Luz que emite: color y nivel. */
+  lamp?: { color: number; level: number };
 }
 
 export interface PropsResult {
@@ -24,6 +26,17 @@ export interface PropsResult {
   screens: THREE.MeshBasicMaterial[];
   vents: { x: number; z: number }[];
   glands: THREE.Mesh[];
+  /** Objetos que emiten luz propia (pantallas, neones, charcos, nodulos): alimentan el campo de luz. */
+  lamps: PropLamp[];
+}
+
+export interface PropLamp {
+  x: number;
+  z: number;
+  color: THREE.Color;
+  level: number;
+  /** Indice en `screens` si parpadea con una pantalla, o -1. */
+  screen: number;
 }
 
 const std = (color: number, o: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0.1, ...o });
@@ -159,12 +172,13 @@ const FACTORIES: Record<string, Factory> = {
       strip.position.set(sx * 0.375, 0.9, 0.3);
       g.add(strip);
     }
-    return { obj: g, w: 0.8, d: 0.85, collide: true };
+    return { obj: g, w: 0.8, d: 0.85, collide: true, lamp: { color: hue, level: 0.34 } };
   },
   barrel: (rng) => {
     const g = new THREE.Group();
     const cols = [0x6a3a1c, 0x2a4a60, 0x5a5a28, 0x3a3a3a];
     const n = rng() < 0.5 ? 2 : 1;
+    let leaks = 0;
     for (let k = 0; k < n; k++) {
       const m = std(cols[Math.floor(rng() * cols.length)], { roughness: 0.6, metalness: 0.6 });
       const b = cyl(0.29, 0.29, 0.92, m, 18);
@@ -173,10 +187,11 @@ const FACTORIES: Record<string, Factory> = {
       for (const y of [0.18, 0.46, 0.74]) { const r = new THREE.Mesh(new THREE.TorusGeometry(0.295, 0.016, 6, 22), std(0x303030, { metalness: 0.7 })); r.rotation.x = Math.PI / 2; r.position.set(b.position.x, y, b.position.z); g.add(r); }
       if (rng() < 0.4) {
         const leak = new THREE.Mesh(new THREE.CircleGeometry(0.2, 14), new THREE.MeshBasicMaterial({ color: 0x66ff33, toneMapped: false }));
+        leaks++;
         leak.rotation.x = -Math.PI / 2; leak.position.set(b.position.x + 0.1, 0.012, b.position.z + 0.5); g.add(leak);
       }
     }
-    return { obj: g, w: n * 0.62, d: 0.7, collide: true };
+    return { obj: g, w: n * 0.62, d: 0.7, collide: true, lamp: leaks ? { color: 0x66ff33, level: 0.13 } : undefined };
   },
   pipe: () => {
     const g = new THREE.Group();
@@ -242,7 +257,7 @@ const FACTORIES: Record<string, Factory> = {
     s.position.set(0, 0.8 + rng() * 1.6, 0.0);
     g.add(s);
     s.userData.gland = true;
-    return { obj: g, w: 0.3, d: 0.1, collide: false, wall: true };
+    return { obj: g, w: 0.3, d: 0.1, collide: false, wall: true, lamp: { color: col, level: 0.24 } };
   },
 };
 
@@ -261,6 +276,7 @@ export function buildProps(sim: Simulation, theme: ThemeId): PropsResult {
   const screens: THREE.MeshBasicMaterial[] = [];
   const vents: { x: number; z: number }[] = [];
   const glands: THREE.Mesh[] = [];
+  const lamps: PropLamp[] = [];
   const { maze, layout } = sim;
   const rng = mulberry32(sim.level.seed ^ 0x9209);
   const list = THEME_PROPS[theme];
@@ -291,6 +307,7 @@ export function buildProps(sim: Simulation, theme: ThemeId): PropsResult {
     if (near) continue;
     let r = rng() * total, kind = list[0].kind;
     for (const p of list) { r -= p.weight; if (r <= 0) { kind = p.kind; break; } }
+    const screens0 = screens.length;
     const prop = FACTORIES[kind](rng, screens);
     used.add(key);
     n++;
@@ -312,8 +329,12 @@ export function buildProps(sim: Simulation, theme: ThemeId): PropsResult {
       const box2: AABB = { minX: px - hx, maxX: px + hx, minZ: pz - hz, maxZ: pz + hz };
       sim.colliders.push(box2);
     }
+    if (prop.lamp) {
+      // la fuente se adelanta hacia el pasillo para que el muro de detras no la tape
+      lamps.push({ x: px + c.nx * 0.35, z: pz + c.nz * 0.35, color: new THREE.Color(prop.lamp.color), level: prop.lamp.level, screen: screens.length > screens0 ? screens0 : -1 });
+    }
     if (kind === "pipe" && rng() < 0.5) vents.push({ x: wallX + c.nx * 0.5, z: wallZ + c.nz * 0.5 });
     prop.obj.traverse((o) => { if ((o as THREE.Mesh).userData.gland) glands.push(o as THREE.Mesh); });
   }
-  return { group, screens, vents, glands };
+  return { group, screens, vents, glands, lamps };
 }

@@ -94,13 +94,46 @@ export function surfaceMaterial(
   return m;
 }
 
-/** Material con tiempo compartido para animar vertices (puntos, pellets). */
-export function withTime(mat: THREE.Material, vertexBody: string, key: string): void {
+/**
+ * Material con tiempo compartido para animar vertices (puntos, pellets). `roundGlow`: el brillo propio se apaga hacia
+ * el contorno, para que una esfera luminosa se vea como una esfera y no como un disco plano.
+ */
+export function withTime(mat: THREE.Material, vertexBody: string, key: string, roundGlow = false): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\nuniform float uTime;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>\n${vertexBody}`);
+    if (roundGlow) {
+      shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        {
+          float rg = clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0);
+          totalEmissiveRadiance *= 0.22 + 0.95 * rg * rg;
+        }`);
+    }
   };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => key + (roundGlow ? "_rg" : "");
+}
+
+let glowTex: THREE.DataTexture | null = null;
+
+/** Resplandor radial suave para sprites (nunca se ve como un disco: la caida llega a cero antes del borde). */
+export function glowTexture(): THREE.DataTexture {
+  if (glowTex) return glowTex;
+  const S = 64;
+  const data = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const r = Math.min(1, Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2));
+    const v = Math.pow(1 - r, 2.6);
+    const o = (y * S + x) * 4;
+    data[o] = data[o + 1] = data[o + 2] = data[o + 3] = Math.round(v * 255);
+  }
+  glowTex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
+  glowTex.minFilter = THREE.LinearFilter; glowTex.magFilter = THREE.LinearFilter;
+  glowTex.needsUpdate = true;
+  return glowTex;
+}
+
+export function haloMaterial(color: number, opacity: number): THREE.SpriteMaterial {
+  return new THREE.SpriteMaterial({ map: glowTexture().clone(), color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false });
 }

@@ -5,6 +5,8 @@ import { CELL } from "../config/constants";
 import { makeCanvas, toTexture } from "../gfx/texkit";
 import type { AABB } from "../sim/collision";
 import type { Simulation } from "../sim/simulation";
+import type { LightField } from "./lightField";
+import { haloMaterial } from "./materials";
 
 let lockerTex: THREE.CanvasTexture | null = null;
 
@@ -33,18 +35,25 @@ function lockerTexture(): THREE.CanvasTexture {
 export class InteractViews {
   readonly group = new THREE.Group();
   private batteryMeshes: THREE.Group[] = [];
-  private lamps: { mat: THREE.MeshBasicMaterial; zone: number }[] = [];
+  private lamps: { mat: THREE.MeshBasicMaterial; zone: number; x: number; z: number }[] = [];
+  private readonly batteryGlow = new THREE.Color(0x6dff5a);
+  private readonly tmp = new THREE.Color();
+
+  private tapes: { group: THREE.Group; led: THREE.MeshBasicMaterial; reels: THREE.Mesh[] }[] = [];
+  private readonly tapeGlow = new THREE.Color(0xff5a3a);
 
   constructor(private sim: Simulation) {
+    this.buildTapes(sim);
     const batMat = new THREE.MeshStandardMaterial({ color: 0x2c3a1e, emissive: 0x6dff5a, emissiveIntensity: 1.1, roughness: 0.4, metalness: 0.4 });
     const capMat = new THREE.MeshStandardMaterial({ color: 0xcfc9b0, roughness: 0.3, metalness: 0.8 });
-    const haloMat = new THREE.MeshBasicMaterial({ color: 0x7dff6a, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
+    const haloMat = haloMaterial(0x7dff6a, 0.32);
     for (const b of sim.batteries) {
       const g = new THREE.Group();
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.3, 14), batMat);
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.06, 10), capMat);
       cap.position.y = 0.18;
-      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), haloMat);
+      const halo = new THREE.Sprite(haloMat);
+      halo.scale.setScalar(0.95);
       g.add(body, cap, halo);
       g.position.set(b.x, 0.7, b.z);
       this.group.add(g);
@@ -67,7 +76,7 @@ export class InteractViews {
       g.position.set(sw.x + sw.wall[0] * (CELL / 2 - 0.1), 1.35, sw.z + sw.wall[1] * (CELL / 2 - 0.1));
       g.rotation.y = Math.atan2(nx, nz);
       this.group.add(g);
-      this.lamps.push({ mat: lampMat, zone: sw.zone });
+      this.lamps.push({ mat: lampMat, zone: sw.zone, x: sw.x + sw.wall[0] * 0.6, z: sw.z + sw.wall[1] * 0.6 });
     }
 
     // escondites: armarios metalicos ("locker"), conductos de ventilacion bajos ("vent") y mesas pesadas ("table")
@@ -180,19 +189,59 @@ export class InteractViews {
     }
   }
 
-  update(time: number, zoneLit: readonly number[], hiddenIndex: number): void {
+  /** Grabadoras de casete en el suelo, contra la pared: carcasa, ventanilla con carretes y un piloto rojo que parpadea. */
+  private buildTapes(sim: Simulation): void {
+    const shell = new THREE.MeshStandardMaterial({ color: 0x24221f, roughness: 0.45, metalness: 0.35 });
+    const plate = new THREE.MeshStandardMaterial({ color: 0x8c8470, roughness: 0.38, metalness: 0.6 });
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0b0a09, roughness: 0.12, metalness: 0.2 });
+    const reel = new THREE.MeshStandardMaterial({ color: 0xd9ceb0, roughness: 0.6, emissive: 0x3a2d18, emissiveIntensity: 0.5 });
+    const halo = haloMaterial(0xff5a3a, 0.4);
+    for (const t of sim.tapes) {
+      const g = new THREE.Group();
+      const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number): THREE.Mesh => {
+        const mesh = new THREE.Mesh(geo, m); mesh.position.set(x, y, z); g.add(mesh); return mesh;
+      };
+      add(new THREE.BoxGeometry(0.46, 0.13, 0.3), shell, 0, 0.065, 0);
+      add(new THREE.BoxGeometry(0.42, 0.012, 0.26), plate, 0, 0.134, 0);
+      add(new THREE.BoxGeometry(0.28, 0.01, 0.13), glass, 0, 0.144, -0.03);
+      for (let k = 0; k < 4; k++) add(new THREE.BoxGeometry(0.05, 0.03, 0.045), shell, -0.12 + k * 0.066, 0.152, 0.09);
+      const reels = [-0.065, 0.065].map((x) => add(new THREE.CylinderGeometry(0.034, 0.034, 0.012, 6), reel, x, 0.151, -0.03));
+      const led = new THREE.MeshBasicMaterial({ color: 0xff3a20, toneMapped: false });
+      add(new THREE.SphereGeometry(0.017, 10, 8), led, 0.17, 0.152, 0.09);
+      const h = new THREE.Sprite(halo); h.scale.setScalar(0.42); h.position.set(0.17, 0.17, 0.09); g.add(h);
+      const w = sim.maze.cellToWorld(t.cell[0], t.cell[1]);
+      g.position.set(t.x, 0, t.z);
+      g.rotation.y = Math.atan2(w.x - t.x, w.z - t.z) + 0.35 * Math.sin(t.cell[0] * 7 + t.cell[1] * 3);
+      g.visible = !t.taken;
+      this.group.add(g);
+      this.tapes.push({ group: g, led, reels });
+    }
+  }
+
+  update(time: number, zoneLit: readonly number[], field: LightField): void {
     this.sim.batteries.forEach((b, i) => {
       const g = this.batteryMeshes[i];
       g.visible = !b.taken;
+      if (!b.taken) field.add(b.x, b.z, this.batteryGlow, 0.11 + 0.02 * Math.sin(time * 1.8 + i));
       g.position.y = 0.7 + Math.sin(time * 1.8 + i) * 0.06;
       g.rotation.y = time * 0.9 + i;
       g.rotation.z = Math.sin(time * 1.1 + i * 2) * 0.12;
     });
+    this.sim.tapes.forEach((t, i) => {
+      const v = this.tapes[i];
+      v.group.visible = !t.taken;
+      if (t.taken) return;
+      const blink = Math.sin(time * 2.4 + i * 2) > 0.1 ? 1 : 0.16;
+      v.led.color.setHex(0xff3a20).multiplyScalar(0.4 + 2 * blink);
+      for (const r of v.reels) r.rotation.y = time * 1.6;
+      field.add(t.x, t.z, this.tapeGlow, 0.07 * blink, "low");
+    });
     for (const l of this.lamps) {
       const on = (zoneLit[l.zone] ?? 0) > 0;
       const blink = on ? 1 : 0.35 + 0.65 * (Math.sin(time * 3.2 + l.zone) > 0.2 ? 1 : 0);
-      l.mat.color.set(on ? 0x6aff7a : 0xff2a1a).multiplyScalar(2.2 * blink);
+      this.tmp.set(on ? 0x6aff7a : 0xff2a1a);
+      field.add(l.x, l.z, this.tmp, 0.16 * blink);
+      l.mat.color.copy(this.tmp).multiplyScalar(2.2 * blink);
     }
-    void hiddenIndex; // la puerta siempre esta cerrada: desde dentro se ve a traves de los listones
   }
 }

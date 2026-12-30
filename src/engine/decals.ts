@@ -96,7 +96,7 @@ function applyDecalWallVignette(ctx: Ctx, w: number, h: number, marginX = 24, ma
  * Mancha difusa de mugre/hollin sobre la que se asienta la sangre,
  * integrando la marca con el yeso sucio y la penumbra del laberinto.
  */
-function ambientWallGrime(ctx: Ctx, w: number, h: number, cx: number, cy: number, rx: number, ry: number, seed: number): void {
+function ambientWallGrime(ctx: Ctx, cx: number, cy: number, rx: number, ry: number, seed: number): void {
   ctx.save();
   ctx.globalCompositeOperation = "destination-over";
   const g = ctx.createRadialGradient(cx, cy, Math.min(rx, ry) * 0.12, cx, cy, Math.max(rx, ry));
@@ -284,7 +284,7 @@ export function handprint(color: string, seed: number): THREE.CanvasTexture {
 
   // 1) Halo de mugre y tizne del entorno sucio del muro (fondo difuminado)
   const palmX = 196, palmY = 228;
-  ambientWallGrime(ctx, W, H, palmX, palmY + 36, 170, 220, seed);
+  ambientWallGrime(ctx, palmX, palmY + 36, 170, 220, seed);
 
   ctx.save();
   ctx.translate(W / 2, 0);
@@ -528,7 +528,7 @@ export function smear(color: string, seed: number): THREE.CanvasTexture {
   ctx.lineCap = "round";
 
   const yMid = 104 + (hash2(0, 1, seed) - 0.5) * 24;
-  ambientWallGrime(ctx, W, H, W * 0.5, yMid, W * 0.46, H * 0.44, seed);
+  ambientWallGrime(ctx, W * 0.5, yMid, W * 0.46, H * 0.44, seed);
 
   // Mancha difusa de fondo (la palma rozando la pared)
   for (let p = 0; p < 3; p++) {
@@ -601,7 +601,7 @@ export function scratch(color: string, seed: number): THREE.CanvasTexture {
   const bloodPal = buildPigmentPalette("#7d0b0e");
   ctx.lineCap = "round";
 
-  ambientWallGrime(ctx, W, H, W * 0.5, H * 0.5, W * 0.44, H * 0.44, seed);
+  ambientWallGrime(ctx, W * 0.5, H * 0.5, W * 0.44, H * 0.44, seed);
 
   const isTally = hash2(0, 1, seed) > 0.58;
   const drawGouge = (x0: number, y0: number, cx: number, cy: number, x1: number, y1: number, wMax: number, kSeed: number) => {
@@ -812,7 +812,7 @@ export function scribble(text: string, color: string, seed: number): THREE.Canva
   const upper = (text || "CORRE").toUpperCase();
 
   // 1) Halo de mugre, tizne y penumbra de fondo integrado con el muro sucio
-  ambientWallGrime(ctx, W, H, W * 0.5, H * 0.5, W * 0.48, H * 0.45, seed);
+  ambientWallGrime(ctx, W * 0.5, H * 0.5, W * 0.48, H * 0.45, seed);
 
   // Calculo de tamano y espaciado segun la longitud del mensaje
   const chars = Array.from(upper);
@@ -937,7 +937,7 @@ function eyes(color: string, seed: number): THREE.CanvasTexture {
   const pal = buildPigmentPalette(color);
   ctx.lineCap = "round";
 
-  ambientWallGrime(ctx, W, H, W * 0.5, 96, W * 0.46, H * 0.45, seed);
+  ambientWallGrime(ctx, W * 0.5, 96, W * 0.46, H * 0.45, seed);
 
   for (const [idx, cx] of [118, 266].entries()) {
     // Contorno almendrado desgarrado en multiples pasadas
@@ -974,7 +974,7 @@ function eyes(color: string, seed: number): THREE.CanvasTexture {
 function pacman(color: string, seed: number): THREE.CanvasTexture {
   const { c, ctx } = makeCanvas(512, 128);
   const pal = buildPigmentPalette(color);
-  ambientWallGrime(ctx, 512, 128, 256, 64, 240, 56, seed);
+  ambientWallGrime(ctx, 256, 64, 240, 56, seed);
   ctx.fillStyle = pal.base; ctx.strokeStyle = pal.crust;
   // pacman con la boca abierta y colmillos garabateados persiguiendo puntos
   ctx.beginPath(); ctx.moveTo(70, 64); ctx.arc(70, 64, 46, 0.55, Math.PI * 2 - 0.55); ctx.closePath(); ctx.fill();
@@ -1029,7 +1029,7 @@ function neon(text: string, color: string): THREE.CanvasTexture {
 function drip(color: string, seed: number): THREE.CanvasTexture {
   const { c, ctx } = makeCanvas(256, 256);
   const pal = buildPigmentPalette(color);
-  ambientWallGrime(ctx, 256, 256, 128, 30, 120, 35, seed);
+  ambientWallGrime(ctx, 128, 30, 120, 35, seed);
   ctx.fillStyle = pal.crust;
   ctx.fillRect(0, 0, 256, 14);
   ctx.fillStyle = pal.base;

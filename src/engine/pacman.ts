@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { mouthFlesh, pacmanSkin } from "../gfx/pacmanTex";
 import { COLORS } from "../config/constants";
 import type { TexSet } from "../gfx/texkit";
+import { glowTexture } from "./materials";
 
 const R = 0.46;
 
@@ -20,7 +21,13 @@ function cutWedge(mat: THREE.MeshStandardMaterial, uHalf: { value: number }, key
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vObj;\nuniform float uHalf;")
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
-        if (vObj.z > 0.0 && abs(atan(vObj.y, vObj.z)) < uHalf) discard;`);
+        if (vObj.z > 0.0 && abs(atan(vObj.y, vObj.z)) < uHalf) discard;`)
+      // brillo propio con volumen: mas vivo de frente que en el contorno, y nada por debajo
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        {
+          float pf = clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0);
+          totalEmissiveRadiance *= (0.12 + 0.75 * pf * pf) * (0.35 + 0.65 * smoothstep(-0.45, 0.4, vObj.y));
+        }`);
   };
   mat.customProgramCacheKey = () => key;
 }
@@ -58,6 +65,7 @@ export class PacManBody {
   private tongue: THREE.Mesh;
   private eyes: THREE.Group;
   private pupils: THREE.Mesh[] = [];
+  private contact: THREE.Mesh;
   private skin: TexSet;
   private flesh: TexSet;
   private skinMat: THREE.MeshStandardMaterial;
@@ -131,6 +139,13 @@ export class PacManBody {
 
     this.body.position.y = R + 0.02;
     this.group.add(this.body);
+    // sombra de contacto: sin mapa de sombras (calidad baja) el cuerpo parecia flotar
+    this.contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(R * 3.2, R * 3.2).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: glowTexture().clone(), color: 0x000000, transparent: true, opacity: 0.85, depthWrite: false, fog: false }),
+    );
+    this.contact.position.y = 0.015;
+    this.group.add(this.contact);
     this.setMouth(0.5);
   }
 
@@ -162,7 +177,7 @@ export class PacManBody {
     this.body.scale.set(1 + (s.moving ? 0.03 * Math.sin(this.phase * 2) : 0), 1 - (s.moving ? 0.03 * Math.sin(this.phase * 2) : 0), 1);
     // pupilas dilatadas por el miedo
     for (const p of this.pupils) p.scale.setScalar(0.85 + s.fear * 0.7);
-    this.skinMat.emissiveIntensity = 0.2 + (s.powered ? 0.55 + 0.25 * Math.sin(s.time * 10) : 0) + this.glow;
+    this.skinMat.emissiveIntensity = 0.24 + (s.powered ? 0.55 + 0.25 * Math.sin(s.time * 10) : 0) + this.glow;
   }
 
   dispose(): void {

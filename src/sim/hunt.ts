@@ -46,7 +46,7 @@ export function blockedBySteam(
 /** True si el fantasma tiene al jugador en su cono de vision y sin muro ni cortina de vapor de por medio. */
 export function canSee(g: GhostSim, maze: Maze, ctx: AIContext): boolean {
   const d = cellDistance(g, ctx.playerX, ctx.playerZ);
-  if (d > ctx.viewCells) return false;
+  if (d > Math.max(CLOSE_SENSE + 0.4, ctx.viewCells * (ctx.exposure ?? 1))) return false;
   if (d > CLOSE_SENSE) {
     const [fx, fz] = facing(g);
     const dx = ctx.playerX - g.x, dz = ctx.playerZ - g.z;

@@ -39,6 +39,8 @@ export interface ThemeVisual {
   /** Celdas cubiertas por una tesela de suelo/techo. */
   floorCells: number;
   wallBump: number;
+  /** Aclara el color de las superficies de tema muy oscuro para que la luz las dibuje (1 = tal cual). */
+  lift?: number;
   /** Superficie de agua sobre el suelo (Piscinas). */
   water?: boolean;
   /** Las paredes laten con este color (El Hambre). */
@@ -124,6 +126,7 @@ const ARCADE: ThemeVisual = {
   headlamp: 0xfff0ff,
   floorCells: 2,
   wallBump: 0.6,
+  lift: 2.6,
   textures: () => ({ wall: arcadeWall(), floor: arcadeFloor(), ceiling: arcadeCeiling() }),
 };
 
@@ -151,6 +154,7 @@ const BOILER: ThemeVisual = {
   headlamp: 0xffe0b0,
   floorCells: 2,
   wallBump: 1.0,
+  lift: 1.35,
   textures: () => ({ wall: boilerWall(), floor: boilerFloor(), ceiling: boilerCeiling() }),
 };
 

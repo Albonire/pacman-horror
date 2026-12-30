@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CAMPAIGN } from "./config/campaign";
-import type { DifficultyId } from "./config/difficulty";
+import { CAMPAIGN, type LevelDef } from "./config/campaign";
+import { DIFFICULTIES, type DifficultyDef, type DifficultyId } from "./config/difficulty";
 import { Game } from "./engine/game";
 import { unlockHaptics } from "./engine/haptics";
 import { loadProgress, loadSettings, saveProgress, saveSettings, type Progress, type Settings } from "./engine/settings";
-import type { Phase, RunSummary } from "./engine/types";
+import type { Phase, RunMode, RunSummary } from "./engine/types";
 import { HudController } from "./ui/hudController";
 import { HudView } from "./ui/Hud";
 import {
-  BriefingScreen, ControlsScreen, DifficultyScreen, GameOverScreen, LevelClearScreen, LevelSelectScreen,
-  LoadingScreen, MainMenu, PauseScreen, SettingsPanel, VictoryScreen, WarningScreen,
+  ArchiveScreen, BriefingScreen, ControlsScreen, DescentScreen, DifficultyScreen, GameOverScreen, LevelClearScreen,
+  LevelSelectScreen, LoadingScreen, MainMenu, PactScreen, PauseScreen, SettingsPanel, VictoryScreen, WarningScreen,
 } from "./ui/screens";
 
-type MenuView = "main" | "difficulty" | "levels" | "controls" | "settings";
+type MenuView = "main" | "difficulty" | "descent" | "levels" | "archive" | "controls" | "settings";
 
 const EMPTY_SUMMARY: RunSummary = {
   difficulty: "normal", levelIndex: 0, levelName: "", score: 0, highScore: 0, newHighScore: false, lives: 0,
   timeSeconds: 0, ghostsEaten: 0, deaths: 0, dotsEaten: 0, totalDots: 0, isFinalLevel: false, caughtBy: null,
+  mode: "campaign", rank: "D", newRank: false, par: 0, bestStreak: 1, nearMisses: 0, tapes: 0, depth: 1, bestDepth: 0,
+  pacts: [], offers: [], restLife: false,
 };
 
 const ESC_HOLD_MS = 1500;
@@ -53,7 +55,7 @@ export default function App() {
   const [progress, setProgress] = useState<Progress>(() => loadProgress());
   const [diff, setDiff] = useState<DifficultyId>("normal");
   const [summary, setSummary] = useState<RunSummary>(EMPTY_SUMMARY);
-  const [briefLevel, setBriefLevel] = useState(0);
+  const [brief, setBrief] = useState<{ level: LevelDef; diff: DifficultyDef }>({ level: CAMPAIGN[0], diff: DIFFICULTIES.normal });
   const [outroDone, setOutroDone] = useState(false);
   const [escHold, setEscHold] = useState(0);
   const [fsNotice, setFsNotice] = useState<string | null>(null);
@@ -116,7 +118,7 @@ export default function App() {
         onPhase: (p) => {
           setPhase(p);
           setSummary(game.summary());
-          if (p === "briefing") setBriefLevel(game.sim?.level.id ?? 0);
+          if (p === "briefing" && game.sim) setBrief({ level: game.sim.level, diff: game.sim.diff });
           setOutroDone(false);
           if (p === "levelclear" || p === "victory") {
             game.input.releaseLock();
@@ -248,6 +250,11 @@ export default function App() {
     void game()?.startRun(diff, level);
   };
 
+  const startDescent = (mode: RunMode) => {
+    setMenuView("main");
+    void game()?.startRun(mode === "daily" ? "normal" : diff, 0, mode); // el de hoy es igual para todos: siempre en Normal
+  };
+
   const backToMenu = () => { setPauseSettings(false); setMenuView("main"); void game()?.quitToMenu(); };
 
   const warningNeeded = phase === "menu" && !progress.warningAccepted;
@@ -283,7 +290,9 @@ export default function App() {
         <MainMenu
           progress={progress}
           onPlay={() => setMenuView("difficulty")}
+          onDescent={() => setMenuView("descent")}
           onLevels={() => setMenuView("levels")}
+          onArchive={() => setMenuView("archive")}
           onControls={() => setMenuView("controls")}
           onSettings={() => setMenuView("settings")}
         />
@@ -294,6 +303,10 @@ export default function App() {
       {phase === "menu" && !warningNeeded && menuView === "levels" && (
         <LevelSelectScreen progress={progress} diff={diff} onDiff={setDiff} onPick={start} onBack={() => setMenuView("main")} />
       )}
+      {phase === "menu" && !warningNeeded && menuView === "descent" && (
+        <DescentScreen progress={progress} diff={diff} onDiff={setDiff} onStart={startDescent} onBack={() => setMenuView("main")} />
+      )}
+      {phase === "menu" && !warningNeeded && menuView === "archive" && <ArchiveScreen progress={progress} onBack={() => setMenuView("main")} />}
       {phase === "menu" && !warningNeeded && menuView === "controls" && <ControlsScreen onBack={() => setMenuView("main")} />}
       {phase === "menu" && !warningNeeded && menuView === "settings" && (
         <SettingsPanel settings={settings} onChange={changeSettings} onBack={() => setMenuView("main")} />
@@ -301,8 +314,11 @@ export default function App() {
 
       {phase === "briefing" && (
         <BriefingScreen
-          level={CAMPAIGN[briefLevel]}
-          diffId={summary.difficulty}
+          level={brief.level}
+          diff={brief.diff}
+          lives={summary.lives}
+          mode={summary.mode}
+          pacts={summary.pacts}
           onEnter={() => game()?.enterLevel()}
           onBack={backToMenu}
         />
@@ -310,6 +326,7 @@ export default function App() {
 
       {phase === "paused" && !pauseSettings && (
         <PauseScreen
+          descent={summary.mode !== "campaign"}
           onResume={() => game()?.resume()}
           onSettings={() => setPauseSettings(true)}
           onRestart={() => { void game()?.restartLevel(); }}
@@ -323,7 +340,10 @@ export default function App() {
       {phase === "gameover" && (
         <GameOverScreen s={summary} onRetry={() => { void game()?.restartLevel(); }} onMenu={backToMenu} />
       )}
-      {phase === "levelclear" && outroDone && (
+      {phase === "levelclear" && outroDone && summary.mode !== "campaign" && (
+        <PactScreen s={summary} onPick={(id) => { void game()?.nextLevel(id); }} onMenu={backToMenu} />
+      )}
+      {phase === "levelclear" && outroDone && summary.mode === "campaign" && (
         <LevelClearScreen s={summary} onNext={() => { void game()?.nextLevel(); }} onMenu={backToMenu} />
       )}
       {phase === "victory" && outroDone && <VictoryScreen s={summary} onMenu={backToMenu} />}

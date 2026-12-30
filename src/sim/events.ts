@@ -26,6 +26,13 @@ export type SimEvent =
   | { type: "battery"; x: number; z: number }
   | { type: "switch"; zone: number; alerted: number }
   | { type: "hide"; inside: boolean; seen: boolean; kind?: "locker" | "vent" | "table" }
+  /** La racha de nodos sube de multiplicador, o se rompe (mult = el que se pierde). */
+  | { type: "streak"; mult: number }
+  | { type: "streakLost"; mult: number }
+  /** El jugador se escapo por los pelos de un fantasma que lo perseguia. */
+  | { type: "nearMiss"; ghost: GhostKind; points: number; count: number }
+  /** Cinta recogida: suena en alto y puede atraer a quien la oiga. */
+  | { type: "tape"; index: number; x: number; z: number; points: number; alerted: number }
   | { type: "gasp" }
   | { type: "heartBeat"; result: "hit" | "miss" }
   | { type: "hideCheck"; ghost: GhostKind }

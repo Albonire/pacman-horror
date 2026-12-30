@@ -6,6 +6,7 @@ import { drawGhostFace, FACE_COLORS, type FaceKind, type FaceMood } from "../gfx
 import { fbmField, hash2, smoothstep } from "../gfx/noise";
 import { Surface, blendPx, makeCanvas, shadePx, toTexture, type TexSet } from "../gfx/texkit";
 import type { GhostMode } from "../sim/ghost";
+import { applyLightField, type FieldOptions } from "./lightField";
 import { sharedUniforms } from "./materials";
 
 interface Spec {
@@ -21,6 +22,9 @@ interface Spec {
   armed: boolean;
   translucent: boolean;
 }
+
+/** Brillo propio de la tela: casi nada. El volumen lo dan el campo de luz, la linterna y el contorno (`uRim`). */
+const BODY_GLOW = 0.035;
 
 const SPECS: Record<FaceKind, Spec> = {
   0: { r: 0.5, ry: 0.62, H: 2.5, hemBase: 0.18, flare: 0.1, waves: 7, amp: 0.32, body: [132, 14, 14], armLen: 1.05, armed: true, translucent: false },
@@ -172,7 +176,12 @@ export class GhostView {
   private arms: { root: THREE.Group; fore: THREE.Group }[] = [];
   private extras = new THREE.Group();
   private orbs: THREE.Mesh[] = [];
-  private uniforms = { uTime: sharedUniforms.uTime, uWaves: { value: 7 }, uSway: { value: 1 }, uTremble: { value: 0 } };
+  private uniforms = {
+    uTime: sharedUniforms.uTime, uWaves: { value: 7 }, uSway: { value: 1 }, uTremble: { value: 0 },
+    /** Color del contorno y del resplandor que sube desde el bajo de la sabana. */
+    uRim: { value: new THREE.Color(0, 0, 0) },
+    uInner: { value: 0 },
+  };
   private phase: Phase = "dormant";
   private yawSmooth = 0;
   private yawInit = false;
@@ -185,7 +194,7 @@ export class GhostView {
   lightIntensity = 0;
   alertness = 0; // 0..1 cuanto lo "ve" el jugador, para audio/efectos
 
-  constructor(kind: FaceKind) {
+  constructor(kind: FaceKind, field: FieldOptions = { dir: true, steps: 3 }) {
     this.kind = kind;
     const sp = SPECS[kind];
     this.sp = sp;
@@ -196,7 +205,7 @@ export class GhostView {
     this.bodyMat = new THREE.MeshStandardMaterial({
       map: this.cloth.map, normalMap: this.cloth.normal, roughnessMap: this.cloth.rough, roughness: 1,
       side: THREE.DoubleSide,
-      emissive: new THREE.Color(FACE_COLORS[kind].glow).multiplyScalar(0.18), emissiveIntensity: 1,
+      emissive: new THREE.Color(FACE_COLORS[kind].glow).multiplyScalar(BODY_GLOW), emissiveIntensity: 1,
       transparent: sp.translucent, opacity: sp.translucent ? 0.8 : 1,
     });
     this.bodyMat.onBeforeCompile = (shader) => {
@@ -204,16 +213,39 @@ export class GhostView {
       shader.uniforms.uWaves = this.uniforms.uWaves;
       shader.uniforms.uSway = this.uniforms.uSway;
       shader.uniforms.uTremble = this.uniforms.uTremble;
+      shader.uniforms.uRim = this.uniforms.uRim;
+      shader.uniforms.uInner = this.uniforms.uInner;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aHem;\nuniform float uTime, uWaves, uSway, uTremble;")
+        .replace("#include <common>", "#include <common>\nattribute float aHem;\nvarying float vHem;\nvarying float vFold;\nuniform float uTime, uWaves, uSway, uTremble;")
+        .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+          {
+            // pliegues verticales: la normal ondula alrededor del cuerpo y se marca mas hacia el bajo
+            float a0 = atan(position.z, -position.x);
+            float fold = sin(a0 * uWaves * 2.0 + sin(position.y * 2.1) * 0.9);
+            vec3 tan0 = vec3(sin(a0), 0.0, cos(a0));
+            objectNormal = normalize(objectNormal + tan0 * cos(a0 * uWaves * 2.0 + sin(position.y * 2.1) * 0.9) * (0.18 + 0.5 * aHem));
+            vFold = fold; vHem = aHem;
+          }`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           float ang = atan(position.z, -position.x);
           float w = sin(uTime * 3.4 + ang * uWaves * 0.5 + aHem * 2.0);
           transformed.y += w * 0.07 * aHem * uSway;
           transformed.x += sin(uTime * 1.7 + position.y * 2.0) * 0.045 * aHem * uSway + sin(uTime * 41.0 + position.y * 9.0) * 0.012 * uTremble;
           transformed.z += cos(uTime * 1.3 + position.y * 2.4) * 0.045 * aHem * uSway + cos(uTime * 37.0 + position.y * 8.0) * 0.012 * uTremble;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vHem;\nvarying float vFold;\nuniform vec3 uRim;\nuniform float uInner;")
+        .replace("#include <map_fragment>", `#include <map_fragment>
+          // el fondo de los pliegues recoge menos luz y el bajo esta mas sucio
+          diffuseColor.rgb *= mix(1.0, 0.58 + 0.42 * smoothstep(-0.9, 0.7, vFold), 0.35 + 0.65 * vHem);`)
+        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+          {
+            float facing = abs(dot(normalize(vViewPosition), normal));
+            float rim = pow(1.0 - facing, 3.2);
+            totalEmissiveRadiance += uRim * (rim + uInner * vHem * vHem * (0.35 + 0.65 * hemFace()));
+          }`)
+        .replace("void main() {", "float hemFace() { return gl_FrontFacing ? 0.25 : 1.0; }\nvoid main() {");
     };
-    this.bodyMat.customProgramCacheKey = () => "ghostbody";
+    this.bodyMat.customProgramCacheKey = () => "ghostbody2";
     this.body = new THREE.Mesh(sheetGeometry(sp), this.bodyMat);
     this.body.castShadow = true;
     this.group.add(this.body);
@@ -264,6 +296,7 @@ export class GhostView {
 
     this.buildExtras(kind);
     this.group.add(this.extras);
+    applyLightField(this.group, field);
     this.setPhase("dormant", true);
   }
 
@@ -339,8 +372,8 @@ export class GhostView {
     this.eyeBalls.visible = p === "eaten";
     const frightened = p === "frightened";
     this.bodyMat.color.set(frightened ? 0x3a4cc8 : 0xffffff);
-    this.bodyMat.emissive.copy(frightened ? new THREE.Color(0x2030a0) : new THREE.Color(FACE_COLORS[this.kind].glow).multiplyScalar(0.18));
-    this.bodyMat.emissiveIntensity = frightened ? 1.4 : 1;
+    this.bodyMat.emissive.copy(frightened ? new THREE.Color(0x2030a0) : new THREE.Color(FACE_COLORS[this.kind].glow).multiplyScalar(BODY_GLOW));
+    this.bodyMat.emissiveIntensity = frightened ? 0.35 : 1;
     this.uniforms.uTremble.value = frightened ? 1 : 0;
     this.uniforms.uSway.value = p === "frozen" ? 0.15 : p === "dormant" ? 0.35 : 1;
     this.setMood(p === "dormant" ? "calm" : p === "frightened" ? "scared" : p === "hunt" || p === "startled" ? "angry" : "calm");
@@ -436,7 +469,7 @@ export class GhostView {
 
     // transparencias: parpadeo del poder
     const blink = phase === "frightened" && frightLow ? (Math.sin(time * 16) > 0 ? 1 : 0) : 0;
-    this.bodyMat.emissiveIntensity = phase === "frightened" ? 1.2 + blink * 2.2 : 1;
+    this.bodyMat.emissiveIntensity = phase === "frightened" ? 0.35 + blink * 1.6 : 1;
     if (phase === "frightened" && frightLow) this.bodyMat.color.set(blink ? 0xffffff : 0x3a4cc8);
 
     // sombra: cuerpo negro sin cara ni brillo propio; solo los ojos delatan que mira
@@ -444,6 +477,8 @@ export class GhostView {
       this.bodyMat.color.set(0x000000);
       this.bodyMat.emissive.set(0x240508); // reborde rojo muy tenue: se adivina el contorno en la oscuridad
       this.bodyMat.emissiveIntensity = 1;
+      this.uniforms.uRim.value.setRGB(0.05, 0.006, 0.008);
+      this.uniforms.uInner.value = 0;
       this.patch.visible = false;
       this.extras.visible = false;
       this.lightIntensity = 0;
@@ -458,6 +493,11 @@ export class GhostView {
     else if (phase === "frozen") li = 3;
     else if (phase === "dormant") li = 0.6;
     this.lightIntensity = li;
+    // contorno: del color del fantasma, mas vivo cuando caza; azul y palpitante cuando huye
+    const rim = phase === "hunt" ? 0.5 + 0.1 * Math.sin(time * 7) : phase === "startled" ? 0.9 : phase === "frozen" ? 0.4 : phase === "frightened" ? 0.8 + blink : 0.12;
+    if (phase === "frightened") this.uniforms.uRim.value.setRGB(0.16, 0.24, 1).multiplyScalar(rim);
+    else this.uniforms.uRim.value.copy(this.glowColor).multiplyScalar(rim * this.ghostly);
+    this.uniforms.uInner.value = phase === "hunt" ? 0.9 : phase === "startled" ? 1.4 : 0.45;
   }
 
   /** Altura del centro de la cara respecto al suelo del fantasma. */

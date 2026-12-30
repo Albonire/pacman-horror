@@ -8,7 +8,8 @@ import type { Maze } from "../sim/maze";
 
 export interface ExitView {
   group: THREE.Group;
-  light: THREE.PointLight;
+  /** Luz que emite la puerta (color y nivel para el campo de luz). */
+  glow: { x: number; z: number; color: THREE.Color; level: number };
   open: number; // 0 cerrada .. 1 abierta
   update(dt: number, unlocked: boolean, time: number): void;
 }
@@ -67,16 +68,11 @@ export function makeExitDoor(maze: Maze, _theme: ThemeVisual): ExitView {
   sign.position.set(0, h + 0.28, t / 2 + 0.01);
   group.add(sign);
 
-  const light = new THREE.PointLight(0xff3322, 5, 9, 2);
-  light.position.set(0, 1.5, 0.6);
-  group.add(light);
-  // luz interior del recinto (se enciende verde al abrirse)
-  const inner = new THREE.PointLight(COLORS.exitOpen, 0, 8, 2);
-  inner.position.set(0, 1.4, -1.0);
-  group.add(inner);
+  // la luz sale justo delante de la puerta, dentro del pasillo
+  const glow = { x: c.x + dx * (CELL / 2 + 0.7), z: c.z + dy * (CELL / 2 + 0.7), color: new THREE.Color(0xff3322), level: 0.3 };
 
   const view: ExitView = {
-    group, light, open: 0,
+    group, glow, open: 0,
     update(dt, unlocked, time) {
       const target = unlocked ? 1 : 0;
       this.open += (target - this.open) * Math.min(1, dt * 2.2);
@@ -85,13 +81,12 @@ export function makeExitDoor(maze: Maze, _theme: ThemeVisual): ExitView {
         slabMat.color.setHex(COLORS.exitOpen);
         slabMat.emissive.setHex(COLORS.exitOpen);
         slabMat.emissiveIntensity = 1.2;
-        light.color.setHex(COLORS.exitOpen);
-        light.intensity = 7 + Math.sin(time * 3) * 1.5;
-        inner.intensity = 10 * this.open;
+        glow.color.setHex(COLORS.exitOpen);
+        glow.level = (1.1 + Math.sin(time * 3) * 0.25) * (0.4 + 0.6 * this.open);
         signMat.color.setHex(0xffffff);
       } else {
         slabMat.emissiveIntensity = 0.6 + 0.35 * Math.sin(time * 1.3);
-        light.intensity = 4 + Math.sin(time * 1.3) * 1.2;
+        glow.level = 0.28 + Math.sin(time * 1.3) * 0.09;
         signMat.color.setHex(0x335540);
       }
     },

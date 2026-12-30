@@ -105,6 +105,12 @@ export interface GameAudio {
   playHeartbeat(strength: number): void;
   playPickup(): void;
   playSwitch(): void;
+  /** Cinta de casete con voz ininteligible; `who` (0..3) elige el tono del hablante. */
+  playTape(who: number): void;
+  playStreak(mult: number): void;
+  playStreakLost(): void;
+  playNearMiss(): void;
+  playPact(): void;
   playHide(inside: boolean): void;
   /** Jadeo al agotar el aliento dentro del armario. */
   playGasp(): void;
@@ -162,6 +168,11 @@ export class NullAudio implements GameAudio {
   playHeartbeat(): void {}
   playPickup(): void {}
   playSwitch(): void {}
+  playTape(): void {}
+  playStreak(): void {}
+  playStreakLost(): void {}
+  playNearMiss(): void {}
+  playPact(): void {}
   playHide(): void {}
   playGasp(): void {}
   playScareHit(): void {}
