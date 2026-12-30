@@ -178,7 +178,7 @@ export function DescentScreen({
         <h2 className="h2" style={{ margin: "8px 0 12px" }}>DESCENSO</h2>
         <p className="p">
           Pisos generados que no terminan nunca. Entre uno y otro alguien te ofrece tres pactos: cada uno te da algo y se queda con algo.
-          Cada tres pisos recuperas una vida. Cuando se acaban, se acabó.
+          Superar un piso sin morir te devuelve una vida; cada tercer piso, también. Cuando se acaban, se acabó.
         </p>
         <div className="diff-grid" style={{ margin: "18px 0" }}>
           <button type="button" className="card" autoFocus data-start="true" onClick={() => onStart("descent")}>

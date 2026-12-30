@@ -44,9 +44,9 @@ export class InteractViews {
 
   constructor(private sim: Simulation) {
     this.buildTapes(sim);
-    const batMat = new THREE.MeshStandardMaterial({ color: 0x2c3a1e, emissive: 0x6dff5a, emissiveIntensity: 1.1, roughness: 0.4, metalness: 0.4 });
+    const batMat = new THREE.MeshStandardMaterial({ color: 0x2c3a1e, emissive: 0x6dff5a, emissiveIntensity: 0.34, roughness: 0.4, metalness: 0.4 });
     const capMat = new THREE.MeshStandardMaterial({ color: 0xcfc9b0, roughness: 0.3, metalness: 0.8 });
-    const haloMat = haloMaterial(0x7dff6a, 0.32);
+    const haloMat = haloMaterial(0x7dff6a, 0.2);
     for (const b of sim.batteries) {
       const g = new THREE.Group();
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.3, 14), batMat);

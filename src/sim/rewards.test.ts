@@ -151,3 +151,27 @@ describe("rango", () => {
     expect(rankOf({ ...base, timeSeconds: 400 }).points).toBeLessThan(rankOf(base).points);
   });
 });
+
+describe("a oscuras no saben donde estas", () => {
+  const sensed = (light: boolean): number => {
+    // distancia media (celdas) entre lo que creen y donde esta, caminando sin ser visto
+    const sim = make(); quiet(sim);
+    sim.player.flashlightOn = light;
+    let sum = 0, n = 0;
+    for (let i = 0; i < 60 * 20; i++) {
+      sim.player.yaw += Math.sin(i / 50) * 0.03;
+      sim.player.flashlightOn = light;
+      sim.update(1 / 60, { forward: 1, strafe: 0, sprint: false, sonar: false });
+      const ctx = (sim as unknown as { ctx: { sensedCell: [number, number]; playerCell: [number, number] } }).ctx;
+      sum += Math.hypot(ctx.sensedCell[0] - ctx.playerCell[0], ctx.sensedCell[1] - ctx.playerCell[1]); n++;
+    }
+    return sum / n;
+  };
+
+  it("con la linterna encendida conocen su celda; apagada, solo la zona", () => {
+    expect(sensed(true)).toBe(0);
+    const err = sensed(false);
+    expect(err).toBeGreaterThan(1);
+    expect(err).toBeLessThan(12);
+  });
+});

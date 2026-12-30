@@ -12,22 +12,22 @@ Casi todo es procedural: texturas, modelos, música, respiraciones y la mayor pa
 | --- | --- |
 | Moverse (relativo a donde miras) | `W` `A` `S` `D` o flechas |
 | Mirar | Ratón (clic para capturarlo) |
-| Interactuar (esconderse, palanca, salir) | `E` o `Intro` |
+| Interactuar (esconderse, palanca, cinta, salir) | `E` o `Intro` |
 | Girar con teclado | `Q` (en modo "solo teclado" también `E`, `←` `→`, y `R` `V` para inclinar) |
 | Mirar por encima del hombro (sin desviar el paso) | `Z` |
 | Correr | `Shift` (gasta aliento; los fantasmas oyen los pasos rápidos) |
 | Ecolocalización (mapa y entidades) | `Espacio` o clic derecho, mantener; frena el paso. Dentro de un armario, `Espacio` contiene el aliento |
-| Linterna "Resplandor" | `F` (gasta batería; congela al Estático) |
+| Linterna "Resplandor" | `F` (gasta batería y congela al Estático, pero con ella te ven desde lejos) |
 | Cámara 1ª / 3ª persona | `C` |
 | Morder (aturde al fantasma de enfrente, gasta aliento) | `X` o clic izquierdo |
 | Silenciar | `M` |
 | Pausa | `Esc` o `P` |
 
-El primer clic o toque dentro del juego pide pantalla completa (se puede desactivar en Ajustes). Si el navegador no concede el control del ratón, el juego cambia solo al modo teclado. Está pensado para ordenador (teclado y ratón); no hay controles táctiles.
+El primer clic o toque dentro del juego pide pantalla completa (se puede desactivar en Ajustes). Si el navegador no concede el control del ratón, el juego cambia solo al modo teclado. Está pensado para ordenador (teclado y ratón). En pantallas táctiles aparecen un joystick a la izquierda, giro con el dedo a la derecha y botones.
 
 El campo de visión de Ajustes es horizontal (por defecto 90 grados).
 
-Rendimiento: la calidad baja renderiza al 70 % de la resolución, sin MSAA, con 2 luces de pasillo y materiales sencillos. Además, la resolución dinámica (Ajustes) baja sola la nitidez de render cuando el equipo no sostiene unos 38 fps y la sube de nuevo cuando sobra margen; si en el mínimo sigue lento, baja un escalón de calidad y lo avisa.
+Rendimiento: la calidad baja renderiza al 70 % de la resolución, sin MSAA, sin sombras y con materiales sencillos. Además, la resolución dinámica (Ajustes) baja sola la nitidez de render cuando el equipo no sostiene unos 38 fps y la sube de nuevo cuando sobra margen; si en el mínimo sigue lento, baja un escalón de calidad y lo avisa.
 
 ### Reglas
 
@@ -35,6 +35,11 @@ Rendimiento: la calidad baja renderiza al 70 % de la resolución, sin MSAA, con 
 - Los 6 orbes grandes (pellets) asustan a los fantasmas: huyen, puedes comértelos y el combo suma 200, 400, 800 y 1600.
 - La fruta aparece al 33 % y al 66 % de los nodos y restaura aliento y batería.
 - Vida extra a los 10 000 puntos base.
+- **Racha**: comer nodos sin parar sube un multiplicador de x1 a x5 (a los 12, 28, 48 y 75 nodos). Si pasas 2,6 s sin comer, se pierde. Escondido se congela.
+- **Por un pelo**: escapar de un fantasma que te perseguía a menos de una celda da puntos, aliento y mantiene la racha.
+- **A oscuras**: con la linterna apagada te ven desde mucho más cerca, y los que aún no te han visto ni oído solo saben por qué zona andas. Correr te delata igual. El ojo junto a la linterna indica cuánto destacas.
+- **Cintas**: tres grabadoras por nivel, con un piloto rojo. Suenan en alto al recogerlas y atraen a los fantasmas. Se releen en el Archivo del menú.
+- **Rango**: cada nivel se puntúa de D a S según muertes, tiempo y juego. El mejor queda guardado en la selección de nivel.
 - El mordisco (`X`) aturde unos 1,7 s al fantasma que tienes delante (a menos de ~2 u, con línea de visión): no se mueve ni mata. Cuesta aliento y tarda 4,5 s en recargarse. Si el fantasma está asustado, se lo come.
 - Los fantasmas cercanos con línea de visión se abalanzan en línea recta: pegarse a una esquina de la celda no sirve de escondite.
 - Hay zonas oscuras (2 a 4 por nivel) sin luminarias: solo te queda la linterna. Las pilas del suelo la recargan (+45 %). Las cajas de fusibles de su borde (`E`) encienden la zona 14 s, pero el chasquido se oye por el sector y alerta a los fantasmas cercanos.
@@ -74,6 +79,12 @@ Los fantasmas empiezan dormidos como estatuas. Despiertan por tiempo, por nodos 
 
 Cada nivel tiene su laberinto generado (semilla fija), su textura, iluminación, decoración, props con colisión y su ritmo de fantasmas.
 
+### Descenso
+
+Pisos generados que no terminan. Entre uno y otro se ofrecen tres pactos: cada uno da una ventaja y cobra un precio, y se acumulan. Superar un piso sin morir devuelve una vida, y cada tercer piso también (máximo seis). "El de hoy" usa los mismos pisos y los mismos pactos para todos durante el día, siempre en Normal.
+
+Referencia con el bot evasivo (20 partidas en Normal, pactos incluidos): 3,2 pisos de media, entre 1 y 7. El bot no se esconde, no muerde y no apaga la linterna.
+
 ### Dificultades
 
 | Modo | Vidas | Notas |
@@ -91,9 +102,9 @@ Niveles completados por un bot evasivo (6 partidas con semilla fija por celda). 
 
 | Modo | Nivel 1 | Nivel 2 | Nivel 3 | Nivel 4 | Nivel 5 | Nivel 6 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Aprendiz | 5/6 | 5/6 | 5/6 | 2/6 | 3/6 | 5/6 |
-| Normal | 5/6 | 3/6 | 0/6 | 2/6 | 0/6 | 0/6 |
-| Pesadilla | 3/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
+| Aprendiz | 6/6 | 6/6 | 6/6 | 4/6 | 3/6 | 4/6 |
+| Normal | 6/6 | 1/6 | 1/6 | 0/6 | 1/6 | 0/6 |
+| Pesadilla | 2/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
 | Muerte súbita | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
 
 Se reproduce con `BALANCE=1 npx vitest run src/sim/balance.test.ts`.
@@ -105,7 +116,7 @@ src/sim      simulación pura y determinista (laberinto, jugador, fantasmas, reg
 src/engine   motor three.js: juego, vistas de nivel/fantasmas/Pac-Man, sustos, postproceso, entrada
 src/gfx      generación procedural de texturas, caras y temas visuales
 src/audio    síntesis Web Audio: ambiente, respiración, voces, latido, gritos, mezcla
-src/config   constantes, dificultades y campaña
+src/config   constantes, dificultades, campaña, descenso y cintas
 src/ui       pantallas y HUD en React
 ```
 
@@ -123,14 +134,13 @@ npm run dev        # servidor de desarrollo
 npm run build      # genera dist/index.html (archivo único)
 npm run typecheck  # tsc --noEmit
 npm test           # pruebas de lógica con vitest
-npm run smoke      # prueba E2E sobre dist/ (requiere `npm run build` y Chromium)
-python3 scripts/prepare_assets.py   # regenera src/assets/ (grito, bucle del menú, caras) desde assets/
+npm run smoke      # prueba E2E sobre dist/ (requiere `npm run build` y Playwright con Chromium, que no es dependencia)
 AUDIT=1 npx vitest run src/sim/ghostaudit.test.ts   # tabla de la IA de cada fantasma
 ```
 
 ### Sonido que se corta
 
-El motor de audio se vigila a sí mismo cada segundo: reanuda el contexto si el navegador lo detiene, reconstruye el grafo si el reloj de audio no avanza, el contexto se cierra o la salida queda muda o con NaN, y restaura cualquier ganancia que se salga de su valor (`Synth.heal`). Si el navegador se niega a crear un contexto nuevo, reintenta cada segundo sin dejar el motor sin grafo. Para reducir la carga del hilo de audio, las capas continuas actualizan sus parámetros a 10 Hz y solo si cambian más de un 2 %, y los sonidos más frecuentes (pasos, waka, latido, jadeo, paso de fantasma) se pre-renderizan una vez con `OfflineAudioContext` y se reproducen con dos nodos.
+El motor de audio se vigila a sí mismo cada segundo: reanuda el contexto si el navegador lo detiene, reconstruye el grafo sobre el mismo contexto si la salida queda muda o con NaN, y restaura cualquier ganancia que se salga de su valor (`Synth.heal`). Si el reloj de audio se para, el contexto nuevo se crea en el siguiente clic o tecla, nunca desde un temporizador, porque los navegadores móviles lo dejarían bloqueado. Para reducir la carga del hilo de audio, las capas continuas actualizan sus parámetros a 10 Hz y solo si cambian más de un 2 %, y los sonidos más frecuentes (pasos, waka, latido, jadeo, paso de fantasma) se pre-renderizan una vez con `OfflineAudioContext` y se reproducen con dos nodos.
 
 El registro cuenta los saltos del reloj de audio respecto al reloj real (`hc=`: más del 15 % en intervalos de ~1 s). Es una señal de que el hilo de audio del sistema se retrasa. El motor no cambia el buffer por su cuenta: en un equipo real (Linux, PipeWire) un buffer de 0,2 s subió la latencia de salida de ~0,07 s a ~0,53 s sin eliminar los saltos. Desde el panel F9 se puede elegir a mano "Buffer corto" (por defecto), "Buffer medio" (0,1 s) o "Buffer largo" (0,2 s); la elección se recuerda en `localStorage` (`umbral.audio.latency.v2`).
 

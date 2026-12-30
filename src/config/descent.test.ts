@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DIFFICULTIES } from "./difficulty";
 import { CAMPAIGN } from "./campaign";
-import { PACTS, applyPacts, dailyKey, dailySeed, descentLevel, offerPacts } from "./descent";
+import { PACTS, applyPacts, dailyKey, dailySeed, descentLevel, offerPacts, restLife } from "./descent";
 import { TAPES, findTape, ownedTapes } from "./tapes";
 import { generateLayout, validateLayout } from "../sim/layout";
 import { Simulation, TAPES_PER_LEVEL } from "../sim/simulation";
@@ -77,5 +77,14 @@ describe("descenso diario y cintas", () => {
     for (const t of TAPES) expect(t.text.length).toBeGreaterThan(40);
     expect(findTape("ward", 1)?.who).toBe("ÍÑIGO");
     expect(ownedTapes("pool", ["pool-1"])).toEqual([false, true, false]);
+  });
+});
+
+describe("restLife", () => {
+  it("premia el piso limpio y cada tercer piso, sin pasar de seis vidas", () => {
+    expect(restLife(1, 0, 3)).toBe(true);
+    expect(restLife(1, 1, 3)).toBe(false);
+    expect(restLife(3, 2, 1)).toBe(true);
+    expect(restLife(3, 0, 6)).toBe(false);
   });
 });

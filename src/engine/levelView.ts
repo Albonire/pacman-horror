@@ -8,7 +8,7 @@ import type { ThemeTextures, ThemeVisual } from "../gfx/themes";
 import { mulberry32 } from "../sim/rng";
 import type { Simulation } from "../sim/simulation";
 import { haloMaterial, surfaceMaterial, sharedUniforms, withTime } from "./materials";
-import { applyLightField, LightField, type FieldOptions } from "./lightField";
+import { applyLightField, LF_FOG_GLSL, LF_GLSL, lfUniforms, LightField, type FieldOptions } from "./lightField";
 import type { PropLamp } from "./propsBuilder";
 import { InteractViews } from "./interactViews";
 import { buildDecals, DECALS } from "./decals";
@@ -89,7 +89,7 @@ const FIXTURE_GAIN = 0.12;
 
 /** Coste del campo de luz segun la calidad (ver `lightField.ts`). */
 export function fieldOptions(q: Quality): FieldOptions {
-  return { dir: true, steps: q === "high" ? 6 : q === "medium" ? 4 : 3 };
+  return { dir: true, steps: q === "high" ? 6 : q === "medium" ? 4 : 2 };
 }
 
 export class LevelView {
@@ -107,6 +107,9 @@ export class LevelView {
   private fixtureMesh: THREE.InstancedMesh | null = null;
   private fixtureCol = new THREE.Color();
   private curtains: THREE.Mesh[] = [];
+  private noGlow: THREE.Texture | null = null;
+  private readonly wallGlow = { value: 1.2 };
+  private readonly tunnelAmbient = new THREE.Color(0, 0, 0);
   private tmpM = new THREE.Matrix4();
   private zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
   private lamps: PropLamp[] = [];
@@ -196,19 +199,44 @@ export class LevelView {
     this.group.add(this.interact.group);
     this.buildSteamValves(sim);
 
-    // ---- cortinas del tunel (vacio oscuro al final de cada conector) ----
+    // ---- fondo del tunel: un pasillo que sigue y se apaga. No hay geometria: el shader traza el rayo dentro de la caja ----
+    const dark = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    dark.needsUpdate = true;
+    this.noGlow = dark;
     const curtainMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: sharedUniforms.uTime, uColor: { value: new THREE.Color(theme.voidColor) } },
-      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      uniforms: {
+        uWallGlow: { value: tex.wall.emissive ?? dark }, uFloorGlow: { value: tex.floor.emissive ?? dark },
+        uGlow: { value: wallMat.emissive }, uGlowK: this.wallGlow, uFloorOff: { value: new THREE.Vector2(rep[0] / 2, rep[1] / 2) },
+        uAmb: { value: this.tunnelAmbient }, fogColor: { value: new THREE.Color() }, fogDensity: { value: 0 },
+        uVoid: { value: new THREE.Color(theme.voidColor) }, uLift: { value: theme.lift || 1 },
+        uWall: { value: tex.wall.map }, uFloor: { value: tex.floor.map }, uCeil: { value: tex.ceiling.map },
+        uMid: { value: maze.cellToWorld(0, maze.tunnelRow).z }, uFloorScale: { value: 1 / (CELL * fr) }, ...lfUniforms,
+      },
+      vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: `
-        uniform float uTime; uniform vec3 uColor; varying vec2 vUv;
-        float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
-        float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+        #define LF_STEPS 4
+        uniform vec3 uVoid, uGlow, uAmb, fogColor; uniform float fogDensity; uniform vec2 uFloorOff; uniform float uLift, uMid, uFloorScale, uGlowK;
+        uniform sampler2D uWall, uFloor, uCeil, uWallGlow, uFloorGlow; varying vec3 vW;
+        ${LF_GLSL}
+        ${LF_FOG_GLSL}
         void main(){
-          float m = n(vUv * vec2(4.0, 6.0) + vec2(uTime * 0.25, -uTime * 0.18)) * 0.6 + n(vUv * 9.0 - uTime * 0.4) * 0.4;
-          vec3 c = uColor + vec3(0.02, 0.0, 0.03) * m;
-          gl_FragColor = vec4(c, 1.0);
+          vec3 ray = normalize(vW - cameraPosition);
+          // distancia desde la boca hasta la pared, el suelo o el techo del tramo inventado
+          float tz = ((ray.z > 0.0 ? ${(CELL / 2).toFixed(2)} : -${(CELL / 2).toFixed(2)}) - (vW.z - uMid)) / (abs(ray.z) < 1e-4 ? 1e-4 : ray.z);
+          float ty = ((ray.y > 0.0 ? ${WALL_H.toFixed(2)} : 0.0) - vW.y) / (abs(ray.y) < 1e-4 ? 1e-4 : ray.y);
+          float t = min(abs(tz), abs(ty));
+          vec3 p = vW + ray * t, nor, alb, glow = vec3(0.0);
+          if (abs(tz) < abs(ty)) { nor = vec3(0.0, 0.0, -sign(ray.z)); vec2 q = vec2(p.x / ${CELL.toFixed(2)} + 0.5, p.y / ${WALL_H.toFixed(2)}); alb = texture2D(uWall, q).rgb; glow = texture2D(uWallGlow, q).rgb * uGlow * uGlowK; }
+          else if (ray.y > 0.0) { nor = vec3(0.0, -1.0, 0.0); alb = texture2D(uCeil, p.xz * uFloorScale + uFloorOff).rgb; }
+          else { nor = vec3(0.0, 1.0, 0.0); vec2 q = vec2(p.x, -p.z) * uFloorScale + uFloorOff; alb = texture2D(uFloor, q).rgb; glow = texture2D(uFloorGlow, q).rgb * 1.2; }
+          vec3 toL = uBeamPos - p; float d = length(toL); toL /= d;
+          vec3 lit = uBeamCol * beamProfile(dot(-toL, uBeamDir), uBeamCos) * max(0.0, dot(nor, toL)) * pow(max(d, 0.6), -1.4) * 0.318;
+          // la luz de la sala entra por la boca y el haz rebota un poco en todo
+          lit += lfAt(vW.xz - vec2(sign(ray.x) * ${(CELL * 0.75).toFixed(2)}, 0.0)).rgb * uLfGain.x * 0.4 + uBeamCol * 0.006 + uAmb;
+          vec3 c = uVoid * 0.5 + (alb * uLift * lit + glow) * exp(-t * 0.3);
+          gl_FragColor = vec4(lfFogged(c, vW, length(vW - cameraPosition), fogColor, fogDensity), 1.0);
         }`,
+      fog: true,
     });
     for (const side of [-1, 1]) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(CELL, WALL_H), curtainMat);
@@ -543,6 +571,7 @@ export class LevelView {
     } else if (th.id === "arcade") {
       this.wallMat.emissiveIntensity = 1.25 + 0.2 * Math.sin(t * 7) + (hash2(Math.floor(t * 12), 3, 9) > 0.96 ? -0.6 : 0);
     }
+    this.wallGlow.value = this.wallMat.emissiveIntensity;
     for (let i = 0; i < this.screens.length; i++) {
       this.screens[i].color.setScalar(0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * 17 + i * 2.3)) * (hash2(Math.floor(t * 15), i, 7) > 0.1 ? 1 : 0.3));
     }
@@ -553,8 +582,16 @@ export class LevelView {
     field.add(this.exit.glow.x, this.exit.glow.z, this.exit.glow.color, this.exit.glow.level);
   }
 
+  /** La luz ambiente de la escena, para el fondo del tunel (su material no es de three y no la recibe solo). */
+  setAmbient(hemi: THREE.HemisphereLight, ambient: THREE.AmbientLight): void {
+    const c = this.tunnelAmbient.copy(hemi.color).add(hemi.groundColor).multiplyScalar(hemi.intensity * 0.5);
+    c.r += ambient.color.r * ambient.intensity; c.g += ambient.color.g * ambient.intensity; c.b += ambient.color.b * ambient.intensity;
+    c.multiplyScalar(1 / Math.PI);
+  }
+
   dispose(): void {
     disposeObject(this.group);
+    this.noGlow?.dispose();
     this.group.clear();
     this.waterNormal?.dispose();
     this.field.dispose();

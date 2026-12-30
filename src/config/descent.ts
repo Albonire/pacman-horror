@@ -53,7 +53,7 @@ export const PACTS: Pact[] = [
 export const pactById = (id: string): Pact | undefined => PACTS.find((p) => p.id === id);
 
 /** Lados validos del generador: (lado - 1) / 2 tiene que ser impar. */
-const SIZES: [number, number][] = [[15, 15], [15, 19], [19, 19], [19, 19], [19, 23], [23, 23], [23, 23], [23, 27]];
+const SIZES: [number, number][] = [[15, 19], [15, 19], [19, 19], [19, 19], [19, 23], [19, 23], [23, 23], [23, 27]];
 
 function mix(seed: number, n: number): number {
   let h = (seed ^ Math.imul(n + 1, 0x9e3779b1)) >>> 0;
@@ -80,16 +80,23 @@ export function descentLevel(seed: number, depth: number): LevelDef {
     theme,
     W, H,
     seed: mix(seed, depth) % 1_000_000_007,
-    loopChance: 0.16, braid: 0.88,
-    hideSpots: Math.max(3, 7 - Math.floor(n / 2)),
-    ghosts: depth === 1 ? 2 : depth <= 3 ? 3 : 4,
-    ghostSpeed: Math.min(1.3, 0.94 + 0.035 * n),
-    frightTime: Math.max(4, 9.5 - 0.55 * n),
-    waves: [Math.max(5, 10 - n * 0.5), 12 + n, Math.max(5, 9 - n * 0.4), 15 + n, 6, Infinity],
-    releaseTimes: [0, Math.max(5, 11 - n), Math.max(9, 22 - 1.5 * n), Math.max(13, 34 - 2 * n)],
-    releaseDots: [0, 10, 24, 42],
+    // mas atajos arriba: con pocas salidas un laberinto pequeno es una ratonera
+    loopChance: Math.max(0.16, 0.32 - 0.025 * n), braid: Math.max(0.86, 1 - 0.02 * n),
+    hideSpots: Math.max(3, 8 - Math.floor(n / 2)),
+    // los laberintos pequenos aprietan mas: se empieza mas suave que en la campana y la cuesta la ponen los pisos
+    ghosts: depth <= 2 ? 2 : depth <= 5 ? 3 : 4,
+    ghostSpeed: Math.min(1.28, 0.8 + 0.036 * n),
+    frightTime: Math.max(4, 10.5 - 0.5 * n),
+    waves: [Math.max(5, 20 - 1.8 * n), 8 + n, Math.max(5, 15 - 1.2 * n), 11 + n, Math.max(5, 12 - n), 15 + n, 7, Infinity],
+    releaseTimes: [0, Math.max(5, 18 - 1.5 * n), Math.max(9, 28 - 2 * n), Math.max(13, 40 - 2.5 * n)],
+    releaseDots: [0, 16, 32, 50],
     fruitName: base.fruitName,
   };
+}
+
+/** Una vida de vuelta al superar un piso sin morir, o cada tres pisos; nunca por encima de seis. */
+export function restLife(depth: number, deathsThisFloor: number, lives: number): boolean {
+  return lives < 6 && (deathsThisFloor === 0 || depth % 3 === 0);
 }
 
 /** Aplica los pactos firmados sobre copias: nunca toca las tablas originales. */

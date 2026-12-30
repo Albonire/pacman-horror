@@ -116,6 +116,9 @@ const TAPE_RANGE = 1.5;
 const TAPE_SCORE = 250;
 /** Radio (u) al que los fantasmas oyen la cinta cuando empieza a sonar. */
 const TAPE_NOISE = 17;
+/** A oscuras: cada cuantos segundos tienen una corazonada y con cuantas celdas de error. */
+const HUNCH_EVERY = 8;
+const HUNCH_ERROR = 7;
 
 export class Simulation {
   readonly level: LevelDef;
@@ -220,6 +223,7 @@ export class Simulation {
   /** Segundos hasta poder volver a morder. */
   biteCd = 0;
   exitUnlocked = false;
+  private sensedT = 0;
 
   // fases
   waveIndex = 0;
@@ -567,6 +571,24 @@ export class Simulation {
     return this.maze.rayClear(p.x, p.z, g.x, g.z);
   }
 
+  /**
+   * Lo que saben de el los que todavia no lo han visto. Con luz o haciendo ruido, su celda. A oscuras y en silencio se
+   * quedan con la ultima, y cada pocos segundos una corazonada los acerca a la zona, nunca al punto exacto.
+   */
+  private updateSensed(dt: number): void {
+    const ctx = this.ctx;
+    if (!ctx.sensedCell || ctx.playerNoisy || (ctx.exposure ?? 1) > 0.9 || this.ghosts.some((g) => g.lethal && g.sawPlayer)) {
+      this.sensedT = 0;
+      ctx.sensedCell = ctx.playerCell;
+      return;
+    }
+    this.sensedT += dt;
+    if (this.sensedT < HUNCH_EVERY) return;
+    this.sensedT = 0;
+    const off = () => Math.round((this.rng() * 2 - 1) * HUNCH_ERROR);
+    ctx.sensedCell = this.maze.nearestWalkable([ctx.playerCell[0] + off(), ctx.playerCell[1] + off()]);
+  }
+
   private updateGhosts(dt: number): void {
     const p = this.player;
     const ctx = this.ctx;
@@ -579,6 +601,7 @@ export class Simulation {
     ctx.playerRunning = p.running;
     ctx.playerNoisy = !this.hidden && p.noise > 0.6;
     ctx.exposure = this.exposure;
+    this.updateSensed(dt);
     ctx.activeSteam = this.steamVents.filter((v) => v.state === "erupting").map((v) => ({ x: v.x, z: v.z }));
     const baseSpeed = K.GHOST_SPEED_BASE * this.level.ghostSpeed * this.diff.ghostSpeed;
     const elroy = this.elroyLevel();

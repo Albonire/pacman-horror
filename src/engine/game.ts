@@ -20,7 +20,7 @@ import type { SimEvent } from "../sim/events";
 import { rayDistance } from "../sim/collision";
 import { Simulation, STREAK_TIERS } from "../sim/simulation";
 import { bestRank, rankOf } from "../sim/rank";
-import { applyPacts, dailyKey, dailySeed, descentLevel, offerPacts, pactById } from "../config/descent";
+import { applyPacts, dailyKey, dailySeed, descentLevel, offerPacts, pactById, restLife } from "../config/descent";
 import { TAPES, findTape, ownedTapes, tapeId } from "../config/tapes";
 import "./lightFix";
 import { ScareDirector } from "./director";
@@ -427,9 +427,8 @@ export class Game {
   async startAt(diff: DifficultyId, levelIndex: number): Promise<void> { await this.startRun(diff, levelIndex); }
 
   get level(): LevelDef { return this.sim?.level ?? CAMPAIGN[0]; }
-  /** Cada tres pisos superados el descenso devuelve una vida (hasta seis). */
   private get restLife(): boolean {
-    return !!this.run && this.run.mode !== "campaign" && (this.run.levelIndex + 1) % 3 === 0 && (this.sim?.lives ?? 9) < 6;
+    return !!this.run && !!this.sim && this.run.mode !== "campaign" && restLife(this.run.levelIndex + 1, this.sim.stats.deaths, this.sim.lives);
   }
   /** Record con el que se compara la partida actual segun el modo. */
   private get record(): number {
@@ -1424,6 +1423,7 @@ export class Game {
       const see = 1 + 4.2 * this.adapt;
       this.hemi.intensity = th.hemiIntensity * AMBIENT_KEEP * (1 - 0.82 * this.darkness) * see;
       this.ambient.intensity = th.ambientIntensity * AMBIENT_KEEP * (1 - 0.8 * this.darkness) * see;
+      this.view?.setAmbient(this.hemi, this.ambient);
       lfUniforms.uLfGain.value.x = idle ? 1.8 : 1 + 1.1 * this.adapt;
       const fog = this.scene.fog as THREE.FogExp2 | null;
       const st = sim.steamExposure;

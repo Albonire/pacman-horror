@@ -145,7 +145,7 @@ try {
       const next = await waitFn((n) => window.__umbral.phase === "briefing" && window.__umbral.level.subtitle === `PISO -${n}`, { timeout: 40000 }, floor + 1).then(() => true, () => false);
       const after = await g(() => ({ n: window.__umbral.run.pacts.length, lives: window.__umbral.sim.lives }));
       check(`el pacto se firma y se baja al piso -${floor + 1}`, next && after.n === floor);
-      check("las vidas cuadran con el pacto y el descanso", after.lives === Math.max(1, before.lives + (before.rest ? 1 : 0) + before.delta) && before.rest === (floor === 3), JSON.stringify({ before, after }));
+      check("las vidas cuadran con el pacto y con el premio por no morir", after.lives === Math.max(1, before.lives + (before.rest ? 1 : 0) + before.delta) && before.rest === (before.lives < 6), JSON.stringify({ before, after }));
     }
     const d = await g(() => JSON.parse(localStorage.getItem("umbral.progress.v1")));
     check("la marca del descenso se guarda sin tocar la campana", d.descent.bestDepth === 3 && d.descent.bestScore > 0 && d.unlocked === 0 && d.highScore === 0, JSON.stringify(d.descent));

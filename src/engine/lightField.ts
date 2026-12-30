@@ -331,25 +331,28 @@ const FRAG_LIGHT = /* glsl */ `
   #endif`;
 
 /** Niebla: casi negra donde no hay luz; se suma la luz que el aire recoge de camino al ojo y la neblina del haz. */
-const FRAG_FOG = /* glsl */ `
-  #ifdef USE_FOG
-  {
-    float lfFog = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
-    vec3 lfRay = vLfPos - cameraPosition;
-    float lfLen = length(lfRay);
-    vec3 lfAir = vec3(0.0);
+export const LF_FOG_GLSL = /* glsl */ `
+  vec3 lfFogged(vec3 col, vec3 pos, float depth, vec3 fogCol, float density) {
+    float fog = 1.0 - exp(-density * density * depth * depth);
+    vec3 ray = pos - cameraPosition;
+    float len = length(ray);
+    vec3 air = vec3(0.0);
     for (int i = 0; i < LF_STEPS; i++) {
       float t = (float(i) + 0.5) / float(LF_STEPS);
-      vec3 q = cameraPosition + lfRay * t;
+      vec3 q = cameraPosition + ray * t;
       vec4 s = lfAt(q.xz);
       // la neblina se concentra en torno a la altura de la fuente
       float hy = q.y / ${WALL_H.toFixed(2)} - mix(0.2, 0.8, s.a);
-      lfAir += s.rgb * (1.0 - 0.75 * min(1.0, hy * hy * 2.6)) * exp(-lfLen * t * fogDensity * 0.9);
+      air += s.rgb * (1.0 - 0.75 * min(1.0, hy * hy * 2.6)) * exp(-len * t * density * 0.9);
     }
-    lfAir *= min(lfLen, 26.0) / float(LF_STEPS) * uLfGain.y;
-    float lfBeam = beamProfile(dot(lfRay / max(lfLen, 0.001), uBeamDir), uBeamCos) * (1.0 / 1.1 - 1.0 / (lfLen + 1.1));
-    gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor * uLfGain.z, lfFog) + lfAir + uBeamCol * lfBeam * uLfGain.w;
+    air *= min(len, 26.0) / float(LF_STEPS) * uLfGain.y;
+    float haze = beamProfile(dot(ray / max(len, 0.001), uBeamDir), uBeamCos) * (1.0 / 1.1 - 1.0 / (len + 1.1));
+    return mix(col, fogCol * uLfGain.z, fog) + air + uBeamCol * haze * uLfGain.w;
   }
+`;
+const FRAG_FOG = /* glsl */ `
+  #ifdef USE_FOG
+    gl_FragColor.rgb = lfFogged(gl_FragColor.rgb, vLfPos, vFogDepth, fogColor, fogDensity);
   #endif`;
 
 export interface FieldOptions {
@@ -373,7 +376,7 @@ export function applyFieldToMaterial(m: THREE.Material, opt: FieldOptions): void
       .replace("#include <common>", `#include <common>\n${VERT_PARS}`)
       .replace("#include <project_vertex>", `#include <project_vertex>\n${VERT_MAIN}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>\n${opt.dir ? "#define LF_DIR\n" : ""}#define LF_STEPS ${opt.steps}\nvarying vec3 vLfPos;\n${LF_GLSL}`)
+      .replace("#include <common>", `#include <common>\n${opt.dir ? "#define LF_DIR\n" : ""}#define LF_STEPS ${opt.steps}\nvarying vec3 vLfPos;\n${LF_GLSL}\n${LF_FOG_GLSL}`)
       .replace("#include <lights_fragment_begin>", `#include <lights_fragment_begin>\n${FRAG_LIGHT}`)
       .replace("#include <fog_fragment>", FRAG_FOG);
   };
