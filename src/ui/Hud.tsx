@@ -357,7 +357,7 @@ export const HudView = forwardRef<HTMLDivElement, HudProps>(function HudView({ r
           </div>
         </div>
         <span className="hud-hide-label">
-          <span className="lab-idle">E / USAR: SALIR · ESPACIO / LATIDO AL RITMO DEL CORAZÓN</span>
+          <span className="lab-idle"><span className="by-key">E: SALIR · ESPACIO</span><span className="by-touch">TOCA LATIDO</span> AL RITMO DEL CORAZÓN</span>
           <span className="lab-hold">PULSO CONTROLADO · EN CALMA</span>
         </span>
       </div>

@@ -5,7 +5,8 @@ import { DIFFICULTIES, DIFFICULTY_ORDER, type DifficultyDef, type DifficultyId }
 import { TAPES } from "../config/tapes";
 import type { Rank } from "../sim/rank";
 import { GHOST_NAMES } from "../sim/ghost";
-import { FACE_COLORS } from "../gfx/faces";
+import { FACE_COLORS, type FaceKind } from "../gfx/faces";
+import { screamUrl } from "../engine/screamImages";
 import type { RunMode, RunSummary } from "../engine/types";
 import type { Progress, Settings } from "../engine/settings";
 import { Btn, PacIcon, Seg, Slider, Stat, Toggle, fmtTime, pad } from "./primitives";
@@ -331,7 +332,7 @@ export function SettingsPanel({
         <Slider label="Campo de visión (horizontal)" value={settings.fov} min={70} max={110} step={1} onChange={(v) => set("fov", v)} format={(v) => `${v}°`} />
         <Slider label="Volumen" value={settings.volume} min={0} max={1} step={0.05} onChange={(v) => set("volume", v)} format={(v) => `${Math.round(v * 100)}%`} />
         <Slider label="Brillo" value={settings.brightness} min={0.7} max={1.7} step={0.05} onChange={(v) => set("brightness", v)} format={(v) => v.toFixed(2)} />
-        <Seg label="Sustos" value={settings.scares} options={[{ value: "full", label: "COMPLETOS" }, { value: "reduced", label: "REDUCIDOS" }, { value: "off", label: "SIN PANTALLA" }]} onChange={(v) => set("scares", v)} />
+        <Seg label="Sustos" value={settings.scares} options={[{ value: "full", label: "COMPLETOS" }, { value: "nofullscreen", label: "SIN CARAS" }, { value: "reduced", label: "REDUCIDOS" }, { value: "off", label: "MÍNIMOS" }]} onChange={(v) => set("scares", v)} />
         <Seg label="Calidad gráfica" value={settings.quality} options={[{ value: "high", label: "ALTA" }, { value: "medium", label: "MEDIA" }, { value: "low", label: "BAJA" }]} onChange={(v) => set("quality", v)} />
         <Toggle label="Pantalla completa al primer toque" value={settings.fullscreen} onChange={(v) => set("fullscreen", v)} />
         <Toggle label="Resolución dinámica (baja sola si hay lag)" value={settings.dynamicRes} onChange={(v) => set("dynamicRes", v)} />
@@ -416,19 +417,21 @@ const KILLERS = [
   "El Estático se movió cuando dejaste de mirar.",
 ];
 
-export function GameOverScreen({ s, onRetry, onMenu }: { s: RunSummary; onRetry: () => void; onMenu: () => void }) {
+/** `face`: quien te ha cogido sigue ahi, al fondo, mirandote mientras lees. */
+export function GameOverScreen({ s, face, onRetry, onMenu }: { s: RunSummary; face: boolean; onRetry: () => void; onMenu: () => void }) {
   const descent = s.mode !== "campaign";
   const left = s.totalDots - s.dotsEaten;
   return (
     <Screen variant="solid">
-      <div className="panel fade-in" style={{ maxWidth: 560 }}>
+      {face && s.caughtBy !== null && <div className="killer" aria-hidden="true" style={{ backgroundImage: `url(${screamUrl(s.caughtBy as FaceKind)})` }} />}
+      <div className={`panel fade-in ${face ? "panel-aside" : ""}`} style={{ maxWidth: 560 }}>
         <div className="kicker red">SEÑAL PERDIDA</div>
         <h2 className="h1" style={{ fontSize: "clamp(28px, 6vw, 54px)", color: "var(--blood)", margin: "10px 0 12px", textShadow: "0 3px 12px #000, 0 0 36px rgba(196,39,27,0.6)" }}>FIN DE LA PARTIDA</h2>
         <p className="p">
           {s.caughtBy !== null ? KILLERS[s.caughtBy] : "Te alcanzaron."}{" "}
-          {left > 0 && left <= 25 ? `Te faltaban ${left} ${left === 1 ? "nodo" : "nodos"}.` : "El laberinto no recuerda a quienes se quedan."}
+          {left > 0 && left <= 25 ? (left === 1 ? "Te faltaba un solo nodo." : `Te faltaban ${left} nodos.`) : "El laberinto no recuerda a quienes se quedan."}
         </p>
-        <div style={{ margin: "16px 0" }}>
+        <div className="stats">
           {descent
             ? <Stat label="HAS LLEGADO AL PISO" value={`-${s.depth} (mejor -${Math.max(s.depth, s.bestDepth)})`} tone={s.depth >= s.bestDepth ? "ok" : undefined} />
             : <Stat label="NIVEL" value={s.levelName} />}
@@ -451,7 +454,7 @@ export function GameOverScreen({ s, onRetry, onMenu }: { s: RunSummary; onRetry:
 
 function ResultStats({ s }: { s: RunSummary }) {
   return (
-    <div style={{ margin: "14px 0" }}>
+    <div className="stats">
       <Stat label="PUNTUACIÓN" value={pad(s.score)} tone={s.newHighScore ? "ok" : undefined} />
       <Stat label="MUERTES" value={s.deaths} tone={s.deaths ? "red" : "ok"} />
       <Stat label={`TIEMPO (REFERENCIA ${fmtTime(s.par)})`} value={fmtTime(s.timeSeconds)} tone={s.timeSeconds <= s.par ? "ok" : undefined} />
@@ -495,7 +498,7 @@ export function VictoryScreen({ s, onMenu }: { s: RunSummary; onMenu: () => void
         <div className="kicker ok" style={{ marginTop: 14 }}>EL HAMBRE CESA</div>
         <h2 className="h1" style={{ fontSize: "clamp(30px, 6vw, 58px)", color: "var(--pac)", margin: "10px 0 14px", textShadow: "0 3px 12px #000, 0 0 40px rgba(240,207,60,0.3)" }}>HAS ESCAPADO</h2>
         <p className="p">Cruzas la última puerta. Fuera, el zumbido de 60 Hz por fin se apaga. Hay gente en la calle. Pac-Man nunca deja de tener hambre.</p>
-        <div style={{ margin: "16px 0", textAlign: "left" }}>
+        <div className="stats">
           <Stat label="DIFICULTAD" value={DIFFICULTIES[s.difficulty].label} />
           <Stat label="PUNTUACIÓN FINAL" value={pad(s.score)} tone="ok" />
           <Stat label="RÉCORD" value={pad(Math.max(s.highScore, s.score))} tone={s.newHighScore ? "ok" : undefined} />

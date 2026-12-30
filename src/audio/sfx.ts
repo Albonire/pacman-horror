@@ -83,27 +83,31 @@ export function extraLife(S: Synth): void {
   [523, 659, 784, 1047, 1319].forEach((f, i) => S.tone({ type: "square", f0: f, dur: 0.14, vol: 0.06, t: S.now + i * 0.085, lp: 3000, send: 0.3 }));
 }
 
-/** Estimulo al despertar un fantasma: golpe grave y firma propia de cada uno. */
-export function wake(S: Synth, kind: number, startled: boolean): void {
-  const k = startled ? 1 : 0.6;
-  S.tone({ type: "sawtooth", f0: 62, f1: 96, dur: 1.4, vol: 0.2 * k, lp: 420, a: 0.25, send: 0.5 });
-  S.tone({ f0: 52, f1: 28, dur: 0.9, vol: 0.5 * k });
+/** Al despertar un fantasma: golpe grave y firma propia de cada uno. Suelen despertar varios a la vez. */
+function wakeRecipe(S: Synth, kind: number): void {
+  S.tone({ type: "sawtooth", f0: 62, f1: 96, dur: 1.4, vol: 0.2, lp: 420, a: 0.25, send: 0.5 });
+  S.tone({ f0: 52, f1: 28, dur: 0.9, vol: 0.5 });
   switch (kind) {
     case 0:
-      S.formantVoice({ f0: 72, f1: 46, dur: 1.1, vol: 0.55 * k, formants: [[300, 4, 1], [900, 6, 0.55], [2200, 8, 0.2]], dist: true, vibRate: 28, vibDepth: 80, noiseMix: 0.25 });
+      S.formantVoice({ f0: 72, f1: 46, dur: 1.1, vol: 0.55, formants: [[300, 4, 1], [900, 6, 0.55], [2200, 8, 0.2]], dist: true, vibRate: 28, vibDepth: 80, noiseMix: 0.25 });
       break;
     case 1:
-      [1319, 1175, 987.8, 1175].forEach((f, i) => S.tone({ f0: f, dur: 1.4, vol: 0.07 * k, t: S.now + 0.1 + i * 0.22, send: 0.8, detune: -20 }));
+      [1319, 1175, 987.8, 1175].forEach((f, i) => S.tone({ f0: f, dur: 1.4, vol: 0.07, t: S.now + 0.1 + i * 0.22, send: 0.8, detune: -20 }));
       break;
     case 2:
-      S.tone({ f0: 2800, f1: 4200, dur: 1.0, vol: 0.05 * k, a: 0.4, send: 0.3 });
-      S.tone({ f0: 2830, f1: 4260, dur: 1.0, vol: 0.05 * k, a: 0.4 });
+      S.tone({ f0: 2800, f1: 4200, dur: 1.0, vol: 0.05, a: 0.4, send: 0.3 });
+      S.tone({ f0: 2830, f1: 4260, dur: 1.0, vol: 0.05, a: 0.4 });
       break;
     default:
-      S.noise({ hp: 2000, dur: 0.7, vol: 0.28 * k, a: 0.02 });
-      S.tone({ f0: 2200, dur: 0.06, vol: 0.12 * k });
+      S.noise({ hp: 2000, dur: 0.7, vol: 0.28, a: 0.02 });
+      S.tone({ f0: 2200, dur: 0.06, vol: 0.12 });
       break;
   }
+}
+
+export function wake(S: Synth, kind: number, startled: boolean): void {
+  const k = Math.min(3, kind);
+  baked.playOr(S, `wake${k}`, startled ? 1 : 0.6, S.sfx, () => wakeRecipe(S, k), 0.97 + rnd() * 0.06, [0.25, 0.6, 0.3, 0.15][k]);
 }
 
 export function startle(S: Synth, kind: number): void {
@@ -136,6 +140,33 @@ export function wrap(S: Synth): void {
   S.tone({ f0: 70, f1: 36, dur: 0.6, vol: 0.3 });
 }
 
+// Lo que rodea al grito de muerte, en tres piezas: cada una entra a su hora.
+
+/** El aire que entra justo antes del grito: sube y se corta en seco. */
+function deathIn(S: Synth, t: number): void {
+  S.noise({ kind: "pink", bp: 380, bp1: 3400, q: 1.6, dur: 0.38, a: 0.34, vol: 0.5, t, send: 0.25 });
+  S.tone({ f0: 60, f1: 130, t, dur: 0.38, a: 0.34, vol: 0.3, lp: 240 });
+}
+
+function deathHit(S: Synth, t: number): void {
+  S.tone({ f0: 92, f1: 20, t, dur: 1.6, vol: 0.95, a: 0.001 });
+  S.noise({ kind: "brown", lp: 300, t, dur: 1.2, vol: 0.85, a: 0.002 });
+}
+
+/** Acufeno, y un corazon que se frena. */
+function deathTail(S: Synth, t: number): void {
+  S.tone({ f0: 4180, t, dur: 3.4, vol: 0.07, a: 0.6, lp: 6000 });
+  [0, 0.62, 1.34, 2.2, 3.28].forEach((d, i) => S.tone({ f0: 54 - i * 3, f1: 30, t: t + d, dur: 0.22 + i * 0.03, vol: 0.62 - i * 0.1, lp: 170, a: 0.01 }));
+}
+
+/** Encola el pre-renderizado de los efectos que en vivo son decenas de nodos de golpe. */
+export function bakeFx(S: Synth): void {
+  S.bake("deathIn", 0.45, 1, (s) => deathIn(s, s.now));
+  S.bake("deathHit", 1.66, 1, (s) => deathHit(s, s.now));
+  S.bake("deathTail", 3.75, 1, (s) => deathTail(s, s.now));
+  for (let k = 0; k < 4; k++) S.bake(`wake${k}`, k === 1 ? 2.25 : 1.46, 1, (s) => wakeRecipe(s, k));
+}
+
 /**
  * Grito mortal, sincronizado con la embestida (el destello blanco llega a ~0,44 s):
  * 1) tension ascendente (cuerdas que suben y aire que se infla) mientras el fantasma se lanza,
@@ -156,13 +187,9 @@ export function deathScream(S: Synth, kind: FaceKind, gain = 1): void {
   const hit = Math.max(t0 + 0.1, t0 + 0.38 - S.lead);
   const dur = 1.55;
 
-  // 1) aspiracion previa: el aire que entra justo antes del grito (sube y se corta en seco)
-  S.noise({ kind: "pink", bp: 380, bp1: 3400, q: 1.6, dur: 0.38, a: 0.34, vol: 0.5 * g, t: t0, send: 0.25 });
-  S.tone({ f0: 60, f1: 130, t: t0, dur: 0.38, a: 0.34, vol: 0.3 * g, lp: 240 });
-
-  // 2) impacto
-  S.tone({ f0: 92, f1: 20, t: hit, dur: 1.6, vol: 0.95 * g, a: 0.001 });
-  S.noise({ kind: "brown", lp: 300, t: hit, dur: 1.2, vol: 0.85 * g, a: 0.002 });
+  // 1) aspiracion previa y 2) impacto
+  baked.playOr(S, "deathIn", g, S.sfx, () => deathIn(S, t0), 1, 0.2, t0);
+  baked.playOr(S, "deathHit", g, S.sfx, () => deathHit(S, hit), 1, 0, hit);
   S.noise({ hp: 1100, t: hit, dur: 1.25, vol: 0.7 * g, a: 0.002, send: 0.4 });
 
   // 3) voz: la muestra real en tres capas (principal, grave que se arrastra y aguda que chilla).
@@ -215,35 +242,7 @@ export function deathScream(S: Synth, kind: FaceKind, gain = 1): void {
 
   // 4) agonia: el oido se cierra mientras la voz se apaga, y el corazon se frena
   S.muffle(420, 3.4, 1.6, 1.2, hit + 0.9);
-  const tTail = hit + 1.9;
-  S.tone({ f0: 4180, t: tTail, dur: 3.4, vol: 0.07 * g, a: 0.6, lp: 6000 });
-  const beats = [0, 0.62, 1.34, 2.2, 3.28];
-  beats.forEach((d, i) => S.tone({ f0: 54 - i * 3, f1: 30, t: tTail + d, dur: 0.22 + i * 0.03, vol: (0.62 - i * 0.1) * g, lp: 170, a: 0.01 }));
-}
-
-/** Ayudante interno: crea un PannerNode temporal y lo desconecta tras `dur` segundos para evitar fugas de nodos. */
-function tempPanner(S: Synth, x: number, y: number, z: number, ref: number, rolloff: number, dest: AudioNode, sendVal: number, dur: number): PannerNode {
-  const p = S.panner(x, y, z, ref, rolloff);
-  p.connect(dest);
-  const send = S.ctx.createGain();
-  send.gain.value = sendVal;
-  p.connect(send);
-  send.connect(S.reverbSend);
-  if (typeof window !== "undefined") {
-    window.setTimeout(() => {
-      try { p.disconnect(); } catch { /* noop */ }
-      try { send.disconnect(); } catch { /* noop */ }
-    }, (dur + 0.35) * 1000);
-  }
-  return p;
-}
-
-/** Pulso grave y calido que viene de la salida abierta (espacializado: indica la direccion). */
-export function beacon(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 3, 0.55, S.sfx, 0.5, 1.8);
-  S.tone({ f0: 98, f1: 90, dur: 1.7, vol: 0.55, a: 0.2, lp: 700, dest: p });
-  S.tone({ f0: 147, f1: 140, dur: 1.4, vol: 0.28, a: 0.28, lp: 800, t: S.now + 0.12, dest: p });
-  S.tone({ f0: 196, dur: 1.1, vol: 0.12, a: 0.3, lp: 900, t: S.now + 0.3, dest: p });
+  baked.playOr(S, "deathTail", g, S.sfx, () => deathTail(S, hit + 1.9), 1, 0, hit + 1.9);
 }
 
 /** Jadeo al quedarse sin aliento dentro del armario: una bocanada brusca y un golpe sordo de la caja. */
@@ -251,25 +250,9 @@ export function gasp(S: Synth): void {
   baked.gasp(S);
 }
 
-/** Golpe de susto sincronizado con cada destello de la cara: acorde disonante, latigazo de aire y sub-grave. */
+/** Golpe de susto sincronizado con cada destello de la cara. */
 export function scareHit(S: Synth, strength: number): void {
-  const s = Math.max(0.4, Math.min(1.5, strength));
-  [233.1, 246.9, 277.2, 349.2, 370, 466.2].forEach((f, i) =>
-    S.tone({
-      type: "sawtooth",
-      f0: f * 2.3,
-      f1: f * 1.65,
-      dur: 0.3,
-      vol: 0.16 * s,
-      lp: 4200,
-      a: 0.001,
-      detune: (i - 2.5) * 18,
-      send: 0.35,
-    }),
-  );
-  S.noise({ hp: 750, dur: 0.25, vol: 0.92 * s, a: 0.001 });
-  S.tone({ f0: 108, f1: 24, dur: 0.42, vol: 1.0 * s, a: 0.001 });
-  S.tone({ type: "square", f0: 3800, f1: 1350, dur: 0.14, vol: 0.14 * s, a: 0.001 });
+  baked.scareHit(S, Math.max(0.4, Math.min(1.5, strength)));
 }
 
 export function gameOver(S: Synth): void {
@@ -284,40 +267,7 @@ export function uiClick(S: Synth): void {
 }
 
 export function stinger(S: Synth, strength: number): void {
-  const s = Math.max(0.2, Math.min(1.2, strength));
-  [233.1, 246.9, 311.1, 349.2].forEach((f, i) => S.tone({ type: "sawtooth", f0: f, f1: f * 1.03, dur: 1.1, vol: 0.075 * s, lp: 1400, a: 0.02, detune: (i - 1.5) * 6, send: 0.5 }));
-  S.tone({ f0: 55, f1: 30, dur: 0.9, vol: 0.6 * s });
-  S.noise({ kind: "brown", lp: 250, dur: 0.7, vol: 0.5 * s });
-}
-
-export function bang(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 2, 1.0, S.sfx, 0.5, 1.4);
-  S.noise({ kind: "brown", lp: 700, dur: 0.4, vol: 1.0, a: 0.002, dest: p });
-  S.tone({ f0: 130, f1: 40, dur: 0.35, vol: 0.9, a: 0.002, dest: p });
-  S.tone({ f0: 840, dur: 1.3, vol: 0.05, dest: p });
-  S.noise({ bp: 2400, q: 3, dur: 0.1, vol: 0.3, dest: p });
-}
-
-export function whisper(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 1.4, 1.0, S.voice, 0.7, 2.0);
-  const n = 5 + Math.floor(rnd() * 3);
-  let t = S.now;
-  for (let i = 0; i < n; i++) {
-    const c = 1500 + rnd() * 2200;
-    const d = 0.1 + rnd() * 0.09;
-    S.noise({ bp: c, bp1: c * (0.7 + rnd() * 0.6), q: 3.5, dur: d, vol: 0.5, a: 0.03, t, dest: p, kind: "pink" });
-    S.noise({ bp: 500 + rnd() * 400, q: 4, dur: d, vol: 0.18, a: 0.03, t, dest: p, kind: "pink" });
-    t += d + 0.03 + rnd() * 0.07;
-  }
-}
-
-export function footsteps(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 1.8, 1.1, S.sfx, 0.35, 3.0);
-  for (let i = 0; i < 6; i++) {
-    const t = S.now + i * 0.46 + rnd() * 0.03;
-    S.noise({ kind: "brown", lp: 300, dur: 0.11, vol: 0.7, t, dest: p });
-    S.tone({ f0: 95, f1: 55, dur: 0.1, vol: 0.5, t, dest: p });
-  }
+  baked.stinger(S, Math.max(0.2, Math.min(1.2, strength)));
 }
 
 export function blackout(S: Synth, on: boolean): void {
@@ -346,19 +296,8 @@ export function screamerFlash(S: Synth, strength = 1): void {
   // Silencia de golpe el fondo durante 0,45 s para que el impacto sobresalte de verdad y vuelva enseguida
   S.duck(0.04, 0.45, 0.35);
 
-  // 1) Impacto fisico en el pecho + ráfaga sub-grave tactil (hace vibrar fisicamente el altavoz/chasis en moviles como Brave)
-  S.tone({ f0: 145, f1: 24, t: t0, dur: 0.36, vol: 1.0 * s, a: 0.001, dest: S.voice });
-  S.tone({ type: "triangle", f0: 280, f1: 38, t: t0, dur: 0.26, vol: 0.95 * s, a: 0.001, dest: S.voice });
-  // Doble pulso sub-grave de resonancia mecanica (52 Hz y 104 Hz en fase) sincronizado con la rafaga haptica
-  S.tone({ type: "sine", f0: 54, f1: 36, t: t0, dur: 0.14, vol: 1.0 * s, a: 0.001, dest: S.voice });
-  S.tone({ type: "triangle", f0: 108, f1: 68, t: t0 + 0.13, dur: 0.18, vol: 0.95 * s, a: 0.001, dest: S.voice });
-  S.noise({ kind: "white", hp: 680, t: t0, dur: 0.26, vol: 1.0 * s, a: 0.001, dest: S.voice, send: 0.22 });
-  S.noise({ kind: "pink", bp: 2950, bp1: 1350, q: 2.8, t: t0, dur: 0.28, vol: 0.88 * s, a: 0.001, dest: S.voice, send: 0.25 });
-
-  // 1b) Transitorio de alta frecuencia estridente (golpe de cuchilla / chirrido punzante que causa sobresalto reflejo inmediato)
-  S.tone({ type: "sawtooth", f0: 5200, f1: 2600, t: t0, dur: 0.12, vol: 0.32 * s, a: 0.0005, hp: 2200, dest: S.voice });
-  S.tone({ type: "square", f0: 3850, f1: 1950, t: t0, dur: 0.15, vol: 0.24 * s, a: 0.0005, bp: 3200, q: 4.5, dest: S.voice });
-  S.noise({ hp: 4200, t: t0, dur: 0.09, vol: 0.45 * s, a: 0.0005, dest: S.voice });
+  // 1) Golpe, chirrido y chillido sinteticos (pre-renderizados: 3 nodos en vez de 90)
+  baked.screamer(S, s);
 
   // 2) Rafaga corta de la muestra de grito (si ya esta decodificada) cortada en seco a ~0,30 s
   const buf = S.getSample("scream");
@@ -384,55 +323,6 @@ export function screamerFlash(S: Synth, strength = 1): void {
       }
     };
   }
-
-  // 3) Chillido sintetico por formantes distorsionados + cluster disonante agudo (ataque instantaneo, corte rapido)
-  S.formantVoice({
-    t: t0,
-    f0: 840,
-    f1: 2750,
-    dur: 0.3,
-    vol: 0.95 * s,
-    a: 0.002,
-    formants: [[1050, 3.2, 1.5], [2350, 4.0, 1.4], [3650, 4.8, 1.1]],
-    dist: true,
-    vibRate: 46,
-    vibDepth: 175,
-    noiseMix: 0.45,
-    dest: S.voice,
-    send: 0.22,
-  });
-  S.formantVoice({
-    t: t0 + 0.008,
-    f0: 1580,
-    f1: 3450,
-    dur: 0.26,
-    vol: 0.82 * s,
-    a: 0.002,
-    formants: [[1480, 4.5, 1.4], [2980, 5.5, 1.2], [4300, 6.0, 0.9]],
-    dist: true,
-    vibRate: 54,
-    vibDepth: 190,
-    noiseMix: 0.38,
-    dest: S.voice,
-    send: 0.18,
-  });
-
-  // Acorde metalico de tritono en puñalada
-  [293.7, 311.1, 415.3, 587.3, 830.6, 1174.7].forEach((f, i) =>
-    S.tone({
-      type: "sawtooth",
-      f0: f * 2.1,
-      f1: f * 1.45,
-      t: t0,
-      dur: 0.26,
-      vol: 0.17 * s,
-      lp: 4800,
-      a: 0.001,
-      detune: (i - 2.5) * 22,
-      dest: S.voice,
-      send: 0.25,
-    }),
-  );
 }
 
 export function heartbeat(S: Synth, strength: number): void {
@@ -462,50 +352,12 @@ export function hide(S: Synth, inside: boolean): void {
   if (inside) S.duck(0.3, 2.5);
 }
 
-/** Aviso de tuberia a punto de reventar: traqueteo metalico y silbido creciente espacializado. */
-export function steamWarning(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 2.2, 0.9, S.sfx, 0.35, 1.3);
-  S.tone({ type: "triangle", f0: 620, f1: 1850, dur: 1.15, vol: 0.14, a: 0.15, lp: 3200, dest: p });
-  S.noise({ bp: 2400, bp1: 4200, q: 4.5, dur: 1.2, vol: 0.32, a: 0.2, dest: p });
-  for (let i = 0; i < 3; i++) {
-    S.tone({ f0: 180 + i * 35, f1: 75, dur: 0.09, vol: 0.35, t: S.now + i * 0.28, dest: p });
-  }
-}
-
-/** Estallido de vapor a presion en un pasillo (espacializado). */
-export function steamBurst(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 2.6, 0.85, S.sfx, 0.45, 2.7);
-  // Golpe metalico inicial de la valvula + chorro denso de vapor
-  S.tone({ f0: 145, f1: 42, dur: 0.28, vol: 0.75, a: 0.003, dest: p });
-  S.noise({ kind: "white", bp: 1800, bp1: 1100, q: 1.4, dur: 2.6, vol: 0.65, a: 0.02, dest: p });
-  S.noise({ kind: "pink", hp: 2600, dur: 2.2, vol: 0.38, a: 0.05, dest: p });
-}
-
 /** Tos ahogada y quemadura leve al respirar vapor hirviendo. */
 export function steamCough(S: Synth): void {
   S.noise({ kind: "pink", bp: 950, bp1: 480, q: 2.8, dur: 0.26, vol: 0.42, a: 0.01, send: 0.3 });
   S.formantVoice({ f0: 165, f1: 95, dur: 0.28, vol: 0.32, formants: [[620, 4, 1], [1380, 5, 0.6]], noiseMix: 0.45, send: 0.25 });
   S.tone({ f0: 72, f1: 38, dur: 0.24, vol: 0.45 });
 }
-
-/** Disparo de disyuntor / apagon general de sector desde la caja de fusibles (espacializado). */
-export function breakerTrip(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 3.0, 0.7, S.sfx, 0.55, 1.3);
-  // Chispa electrica + golpe seco de palanca + caida grave de transformador
-  S.noise({ hp: 2400, dur: 0.16, vol: 0.55, a: 0.002, dest: p });
-  S.tone({ type: "sawtooth", f0: 140, f1: 48, dur: 0.24, vol: 0.65, lp: 900, dest: p });
-  S.tone({ type: "sawtooth", f0: 380, f1: 28, dur: 1.15, vol: 0.28, lp: 800, a: 0.04, dest: p });
-  S.tone({ f0: 54, f1: 22, dur: 1.2, vol: 0.6, dest: p });
-}
-
-/** Roce sordo de muros de hormigon/piedra al cambiar un pasillo a espaldas del jugador. */
-export function mazeShift(S: Synth, x: number, y: number, z: number): void {
-  const p = tempPanner(S, x, y, z, 2.5, 0.8, S.sfx, 0.6, 1.2);
-  S.noise({ kind: "brown", lp: 240, dur: 1.1, vol: 0.75, a: 0.08, dest: p });
-  S.tone({ type: "triangle", f0: 62, f1: 31, dur: 1.05, vol: 0.65, a: 0.06, lp: 180, dest: p });
-  S.noise({ kind: "pink", bp: 340, bp1: 180, q: 3.0, dur: 0.85, vol: 0.35, a: 0.1, dest: p });
-}
-
 
 /** Cinta de casete: tecla, siseo y una voz que se intuye pero no se entiende (`who` cambia el tono de cada hablante). */
 export function tape(S: Synth, who: number): void {

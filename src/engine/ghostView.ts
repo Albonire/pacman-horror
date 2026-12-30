@@ -2,6 +2,7 @@
 // esferico, pupilas que siguen al jugador, brazos y estados (dormido, persiguiendo, asustado, comido).
 
 import * as THREE from "three";
+import { WALL_H } from "../config/constants";
 import { drawGhostFace, FACE_COLORS, type FaceKind, type FaceMood } from "../gfx/faces";
 import { buildCloth, foldAt, foldPhase, laceTexture } from "../gfx/ghostCloth";
 import { hash2, mix, smoothstep } from "../gfx/noise";
@@ -126,6 +127,9 @@ export function disposeFaceCache(): void {
   lace = null;
 }
 
+/** Postura de una aparicion. Los fantasmas de verdad no llevan: se mueven segun lo que hagan. */
+export type GhostPose = "still" | "walk" | "peek" | "hang" | "lunge";
+
 /** Lo minimo que la vista necesita de un fantasma (la simulacion o una aparicion falsa). */
 export interface GhostLike {
   mode: GhostMode;
@@ -135,7 +139,40 @@ export interface GhostLike {
   startled: boolean;
   frozen: boolean;
   stun?: number;
+  /** Segundos que le quedan de mirar al jugador al que acaba de descubrir: quieto del todo, con el cuello torcido. */
+  stare?: number;
+  /** Con postura, `yaw` manda siempre: puede dar la espalda o cruzar de perfil. */
+  pose?: GhostPose;
+  /** Radianes que ladea la cabeza; asomada o colgando, los que se inclina el cuerpo entero. */
+  roll?: number;
+  mood?: FaceMood;
+  /** Metros que le faltan por caer cuando cuelga del techo. */
+  lift?: number;
+  /** Altura a la que baja la cara de cerca (por defecto, la de Pac-Man de pie). */
+  faceAt?: number;
+  /** Recien puesta: se coloca de golpe, sin girar desde donde mirase la vez anterior. */
+  fresh?: boolean;
 }
+
+/**
+ * La tela sigue al cuerpo: la cabeza se ladea sobre el cuello (`uBend.x`, a la altura `uJoint.x`) y el torso se echa hacia
+ * delante desde la cintura (`uBend.y`, a la altura `uJoint.y`). Al agacharse (`uBend.z` metros) la falda se arruga contra el suelo.
+ */
+const BEND_PARS = `uniform vec3 uBend;
+uniform vec2 uJoint;
+vec2 turn(vec2 p, float a) { float c = cos(a), s = sin(a); return vec2(p.x * c - p.y * s, p.x * s + p.y * c); }
+float tiltAt(float y) { return uBend.x * smoothstep(-0.26, 0.1, y - uJoint.x); }
+float stoopAt(float y) { return uBend.y * smoothstep(-0.4, 0.35, y - uJoint.y); }`;
+const BEND_NORMAL = `#include <beginnormal_vertex>
+  objectNormal.xy = turn(objectNormal.xy, tiltAt(position.y));
+  objectNormal.yz = turn(objectNormal.yz, stoopAt(position.y));`;
+const BEND_POS = `transformed.xy = turn(transformed.xy - vec2(0.0, uJoint.x), tiltAt(position.y)) + vec2(0.0, uJoint.x);
+  transformed.yz = turn(transformed.yz - vec2(uJoint.y, 0.0), stoopAt(position.y)) + vec2(uJoint.y, 0.0);
+  { float k = clamp(position.y / uJoint.y, 0.0, 1.0); transformed.y -= uBend.z * k; transformed.xz *= 1.0 + uBend.z * 0.55 * k * (1.0 - k); }`;
+/** Encorvado del todo: radianes que se inclina, y altura a la que deja la cara (la camara va a la de Pac-Man). */
+const STOOP = 0.28, FACE_LOW = 1.16;
+/** A un palmo se dobla y baja un poco mas, sin acercarse mas de la cuenta: si no, delante solo queda sabana. */
+const CLOSER = { lean: 0.2, face: 0.26, back: 0.34 };
 
 type Phase = "dormant" | "startled" | "hunt" | "frightened" | "eaten" | "frozen";
 
@@ -145,6 +182,16 @@ export class GhostView {
   private sp: Spec;
   private body: THREE.Mesh;
   private bodyMat: THREE.MeshStandardMaterial;
+  /** De la cintura para arriba: se inclina entero. */
+  private readonly torso = new THREE.Group();
+  /** Cara y pupilas: giran juntas sobre el cuello. */
+  private readonly head = new THREE.Group();
+  private readonly armGroup = new THREE.Group();
+  private readonly waist: number;
+  /** 0..1: cuanto se ha encorvado hacia el jugador. */
+  private stoop = 0;
+  /** Piel y mangas, para apagarlas en las siluetas. */
+  private limbs: { mat: THREE.MeshStandardMaterial; hue: number }[] = [];
   private cloth: TexSet;
   private patch: THREE.Mesh;
   private patchMat: THREE.MeshStandardMaterial;
@@ -161,6 +208,8 @@ export class GhostView {
     /** Color del contorno y del resplandor que sube desde el bajo de la sabana. */
     uRim: { value: new THREE.Color(0, 0, 0) },
     uInner: { value: 0 },
+    /** Cabeza ladeada, torso inclinado y metros que se agacha; alturas del cuello y de la cintura. */
+    uBend: { value: new THREE.Vector3() }, uJoint: { value: new THREE.Vector2(1, 1) },
   };
   private phase: Phase = "dormant";
   private yawSmooth = 0;
@@ -168,6 +217,9 @@ export class GhostView {
   private mood: FaceMood = "calm";
   private bob = Math.random() * 6.28;
   private lookT = { x: 0, y: 0 };
+  /** Segundos que lleva quieto porque lo miran, y hacia que lado ladea la cabeza. */
+  private stared = 0;
+  private side = 1;
   readonly glowColor: THREE.Color;
   private ghostly = 1;
   /** Intensidad de luz que desea este fantasma (la asigna el Game a una luz de la reserva). */
@@ -181,6 +233,13 @@ export class GhostView {
     this.glowColor = new THREE.Color(FACE_COLORS[kind].glow);
     this.cloth = clothTexture(kind);
     this.uniforms.uWaves.value = sp.waves;
+    const neck = sp.H - sp.ry - 0.1;
+    this.waist = sp.H * 0.46;
+    this.uniforms.uJoint.value.set(neck, this.waist);
+    this.torso.position.y = this.waist;
+    this.torso.add(this.head, this.armGroup);
+    this.head.position.y = neck - this.waist;
+    this.group.rotation.order = "YXZ"; // primero hacia donde mira; luego, inclinado hacia delante o de lado
 
     this.bodyMat = new THREE.MeshStandardMaterial({
       map: this.cloth.map, normalMap: this.cloth.normal, roughnessMap: this.cloth.rough, roughness: 1,
@@ -195,8 +254,11 @@ export class GhostView {
       shader.uniforms.uTremble = this.uniforms.uTremble;
       shader.uniforms.uRim = this.uniforms.uRim;
       shader.uniforms.uInner = this.uniforms.uInner;
+      shader.uniforms.uBend = this.uniforms.uBend;
+      shader.uniforms.uJoint = this.uniforms.uJoint;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aHem, aFold;\nvarying float vHem;\nvarying float vFold;\nuniform float uTime, uWaves, uSway, uTremble;")
+        .replace("#include <common>", "#include <common>\nattribute float aHem, aFold;\nvarying float vHem;\nvarying float vFold;\nuniform float uTime, uWaves, uSway, uTremble;\n" + BEND_PARS)
+        .replace("#include <beginnormal_vertex>", BEND_NORMAL)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vHem = aHem; vFold = aFold;
           float ang = atan(position.z, -position.x);
@@ -205,7 +267,8 @@ export class GhostView {
           // el aire baja por la falda hinchando los pliegues
           transformed.xz += normal.xz * sin(uTime * 2.6 + ang * 3.0 + position.y * 3.2) * 0.032 * aHem * uSway;
           transformed.x += sin(uTime * 1.7 + position.y * 2.0) * 0.045 * aHem * uSway + sin(uTime * 41.0 + position.y * 9.0) * 0.02 * aHem * uTremble;
-          transformed.z += cos(uTime * 1.3 + position.y * 2.4) * 0.045 * aHem * uSway + cos(uTime * 37.0 + position.y * 8.0) * 0.02 * aHem * uTremble;`);
+          transformed.z += cos(uTime * 1.3 + position.y * 2.4) * 0.045 * aHem * uSway + cos(uTime * 37.0 + position.y * 8.0) * 0.02 * aHem * uTremble;
+          ${BEND_POS}`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying float vHem;\nvarying float vFold;\nuniform vec3 uRim;\nuniform float uInner;")
         .replace("#include <map_fragment>", `#include <map_fragment>
@@ -221,7 +284,7 @@ export class GhostView {
           }`)
         .replace("void main() {", "float hemFace() { return gl_FrontFacing ? 0.25 : 1.0; }\nvoid main() {");
     };
-    this.bodyMat.customProgramCacheKey = () => "ghostbody3";
+    this.bodyMat.customProgramCacheKey = () => "ghostbody5";
     this.body = new THREE.Mesh(sheetGeometry(sp), this.bodyMat);
     this.body.castShadow = true;
     this.group.add(this.body);
@@ -236,24 +299,27 @@ export class GhostView {
     });
     this.patch = new THREE.Mesh(patchGeo, this.patchMat);
     this.patch.scale.y = sp.ry / sp.r;
-    this.patch.position.y = sp.H - sp.ry;
-    this.group.add(this.patch);
+    this.patch.position.y = sp.H - sp.ry - neck;
+    this.head.add(this.patch);
+    this.group.add(this.torso);
 
-    // pupilas brillantes en las cuencas (Inky las lleva pintadas en la textura)
+    // pupilas brillantes en las cuencas. Inky las lleva pintadas en la textura: las suyas son tres brasas que solo se
+    // encienden de lejos, cuando la cara ya no se distingue
     this.pupilMat = emberMaterial(0xffffff);
     this.pupilHue.copy(this.glowColor).multiplyScalar(1.2).lerp(new THREE.Color(1, 0.86, 0.7), 0.3);
-    if (kind !== 2) {
-      const sockets: [number, number][] = [[170, 205], [342, 205]];
+    {
+      const sockets: [number, number][] = kind === 2 ? [[256, 130], [200, 235], [312, 235]] : [[170, 205], [342, 205]];
       for (const [cx, cy] of sockets) {
         const phi = Math.PI / 2 - A / 2 + (cx / 512) * A;
         const th = th0 + (cy / 512) * dth;
         const px = -Math.cos(phi) * Math.sin(th) * sp.r * 1.03;
-        const py = Math.cos(th) * sp.ry * 1.03 + (sp.H - sp.ry);
+        const py = Math.cos(th) * sp.ry * 1.03 + (sp.H - sp.ry) - neck;
         const pz = Math.sin(phi) * Math.sin(th) * sp.r * 1.03;
-        const pu = new THREE.Mesh(new THREE.SphereGeometry(kind === 1 ? 0.035 : 0.05, 10, 8), this.pupilMat);
+        const pu = new THREE.Mesh(new THREE.SphereGeometry(kind === 1 ? 0.035 : kind === 2 ? 0.03 : 0.05, 10, 8), this.pupilMat);
         pu.position.set(px, py, pz);
+        pu.userData.baseX = px;
         this.pupils.push(pu);
-        this.group.add(pu);
+        this.head.add(pu);
       }
     }
 
@@ -287,6 +353,7 @@ export class GhostView {
     const sp = this.sp;
     if (sp.armed) {
       const skin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }), sleeve = new THREE.MeshStandardMaterial({ map: this.cloth.map, normalMap: this.cloth.normal, color: 0xc4c0c0, roughness: 0.85, side: THREE.DoubleSide });
+      this.limbs = [{ mat: skin, hue: 0xffffff }, { mat: sleeve, hue: 0xc4c0c0 }];
       const arm = armGeometry(sp.armLen, kind === 0 ? 0x3a1a15 : 0x5a3d28, kind === 0 ? 0x0c0606 : 0xd8c8a0, 90 + kind);
       // manga de la misma tela, con el hombro redondo y el bajo hecho jirones
       const cuff = new THREE.LatheGeometry([[0.004, 0.075], [0.05, 0.062], [0.082, 0.02], [0.088, -0.08], [0.1, -0.5], [0.122, -0.86], [0.135, -1.08]].map(([r, y]) => new THREE.Vector2(r, y > 0 ? y : y * arm.elbow)), 24), p = cuff.attributes.position, uv = cuff.attributes.uv;
@@ -298,14 +365,14 @@ export class GhostView {
       cuff.computeVertexNormals();
       for (const sx of [-1, 1]) {
         const root = new THREE.Group(), fore = new THREE.Group();
-        root.position.set(sx * sp.r * 0.97, sp.H - sp.ry - 0.15, 0.02);
+        root.position.set(sx * sp.r * 0.97, sp.H - sp.ry - 0.15 - this.waist, 0.02);
         const up = new THREE.Mesh(arm.upper, skin), rag = new THREE.Mesh(cuff, sleeve);
         up.castShadow = rag.castShadow = true;
         fore.position.y = -arm.elbow;
         fore.add(new THREE.Mesh(arm.fore, skin));
         fore.scale.x = sx; // el pulgar, hacia dentro
         root.add(up, rag, fore);
-        this.extras.add(root);
+        this.armGroup.add(root);
         this.arms.push({ root, fore });
       }
     }
@@ -314,7 +381,15 @@ export class GhostView {
       lace ??= laceTexture();
       const open = 1.0, geo = sheetGeometry(sp, 60, Math.PI / 2 + open, Math.PI * 2.5 - open, 1.075, 0.62), uv = geo.attributes.uv;
       for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 7, uv.getY(i) * 5);
-      this.extras.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: lace, transparent: true, opacity: 0.85, side: THREE.DoubleSide, roughness: 0.85, depthWrite: false })));
+      const veil = new THREE.MeshStandardMaterial({ map: lace, transparent: true, opacity: 0.85, side: THREE.DoubleSide, roughness: 0.85, depthWrite: false });
+      veil.onBeforeCompile = (shader) => {
+        shader.uniforms.uBend = this.uniforms.uBend;
+        shader.uniforms.uJoint = this.uniforms.uJoint;
+        shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\n" + BEND_PARS)
+          .replace("#include <beginnormal_vertex>", BEND_NORMAL).replace("#include <begin_vertex>", "#include <begin_vertex>\n  " + BEND_POS);
+      };
+      veil.customProgramCacheKey = () => "ghostveil2";
+      this.extras.add(new THREE.Mesh(geo, veil));
     }
     if (kind === 2) {
       // gotas que no terminan de caer
@@ -339,7 +414,7 @@ export class GhostView {
     const showBody = p !== "eaten";
     this.body.visible = showBody;
     this.patch.visible = showBody;
-    this.extras.visible = showBody;
+    this.extras.visible = this.armGroup.visible = showBody;
     for (const pu of this.pupils) pu.visible = showBody && p !== "dormant";
     this.eyeBalls.visible = p === "eaten";
     const frightened = p === "frightened";
@@ -372,29 +447,49 @@ export class GhostView {
     if (mode === "eaten") phase = "eaten";
     else if (mode === "frightened") phase = "frightened";
     else if (mode === "dormant") phase = g.startled ? "startled" : "dormant";
-    else phase = g.frozen || (g.stun ?? 0) > 0 ? "frozen" : "hunt";
+    else phase = g.pose === "lunge" ? "hunt" : g.pose || g.frozen || (g.stun ?? 0) > 0 || (g.stare ?? 0) > 0 ? "frozen" : "hunt";
     this.setPhase(phase);
+    const { pose } = g, hang = pose === "hang", spotting = !pose && phase === "frozen" && !g.frozen && (g.stare ?? 0) > 0;
     // gritar cuando esta cerca y es peligroso
-    if (phase === "hunt" && dist < 6.5) this.setMood("scream");
+    if (pose) this.setMood(g.mood ?? "calm");
+    else if (spotting) this.setMood("angry");
+    else if (phase === "hunt" && dist < 6.5) this.setMood("scream");
     else if (phase === "hunt") this.setMood("angry");
     else if (phase === "frozen") this.setMood(dist < 8 ? "scream" : "calm");
     else if (phase === "startled") this.setMood("angry");
 
     // posicion y orientacion
-    this.bob += dt * (phase === "dormant" ? 0.9 : 2.2);
-    const hover = (this.kind === 2 ? 0.28 : 0.12) + Math.sin(this.bob) * (phase === "dormant" ? 0.02 : 0.07);
+    this.bob += dt * (spotting ? 0 : phase === "dormant" ? 0.9 : 2.2);
+    // una aparicion no flota: pisa, o cuelga del techo
+    const y = hang ? WALL_H + 0.2 + (g.lift ?? 0) : pose === "walk" ? 0.02 + 0.05 * Math.abs(Math.sin(time * 5.2)) : pose ? 0.03
+      : (this.kind === 2 ? 0.28 : 0.12) + Math.sin(this.bob) * (phase === "dormant" ? 0.02 : 0.07);
     const shake = phase === "frightened" ? 0.012 : 0;
-    this.group.position.set(g.x + Math.sin(time * 41) * shake, hover, g.z + Math.cos(time * 37) * shake);
+    const close = pose || (phase !== "hunt" && phase !== "frozen") ? 0 : this.stoop * (1 - smoothstep(1.1, 2.4, dist)), back = (CLOSER.back * close) / (dist || 1);
+    this.group.position.set(g.x + Math.sin(time * 41) * shake - dx * back, y * (1 - 0.8 * this.stoop), g.z + Math.cos(time * 37) * shake - dz * back);
     let targetYaw = g.yaw;
-    if (phase === "dormant" || phase === "startled" || phase === "frozen") targetYaw = Math.atan2(dx, dz);
-    else if (dist < 6) targetYaw = Math.atan2(dx, dz);
-    if (!this.yawInit) { this.yawSmooth = targetYaw; this.yawInit = true; }
+    if (!pose && (phase === "dormant" || phase === "startled" || phase === "frozen" || dist < 6)) targetYaw = Math.atan2(dx, dz);
+    const fresh = !this.yawInit || !!g.fresh;
+    if (fresh) { this.yawSmooth = targetYaw; this.yawInit = true; g.fresh = false; }
     const turn = this.nearestWrap(this.yawSmooth, targetYaw);
     this.yawSmooth += turn * Math.min(1, dt * (phase === "frozen" ? 20 : 7));
-    this.group.rotation.y = this.yawSmooth;
+    // de cerca se echa encima, con los brazos por delante
+    const reach = pose === "lunge" ? 1 : phase === "hunt" && !pose ? 1 - smoothstep(1.8, 5.2, dist) : 0;
+    // y se encorva hasta ponerle la cara delante: de pie, a dos metros, a Pac-Man solo le llega la sabana
+    const low = hang || pose === "peek" || pose === "walk" || (phase !== "hunt" && phase !== "frozen") ? 0 : 1 - smoothstep(1.9, 4.8, dist);
+    if (fresh) this.stoop = low; else this.stoop += (low - this.stoop) * Math.min(1, dt * (phase === "frozen" && !pose ? 1.2 : 9));
+    const bodyRoll = pose === "peek" || hang ? g.roll ?? 0 : 0;
+    this.group.rotation.set(0, this.yawSmooth, bodyRoll + (hang ? Math.PI : 0));
+    // el que se queda quieto porque lo miran va ladeando la cabeza
+    if (phase !== "frozen" || pose) this.stared = 0;
+    else { if (!this.stared) this.side = Math.random() < 0.5 ? -1 : 1; this.stared += dt; }
+    const tilt = pose ? (bodyRoll ? bodyRoll * -0.35 : g.roll ?? 0) : 0.5 * this.side * (spotting ? 0.9 : smoothstep(0.7, 3.2, this.stared));
+    const twitch = phase === "frozen" && hash2(Math.floor(time * 11), this.kind, 5) < 0.045 ? 0.07 : 0;
+    const b = this.uniforms.uBend.value, lean = STOOP + CLOSER.lean * close, bentFace = this.waist + (this.faceY - this.waist) * Math.cos(lean);
+    const sink = Math.min(this.waist * 0.87, Math.max(0, bentFace - (g.faceAt ?? FACE_LOW - CLOSER.face * close))) * this.stoop;
+    this.bend(b.x + (tilt + twitch - b.x) * Math.min(1, dt * (pose || twitch || spotting ? 26 : 7)), lean * this.stoop + 0.07 * reach * (1 - this.stoop), sink);
 
     // escala
-    const baseScale = phase === "frightened" ? 0.88 : 1;
+    const baseScale = phase === "frightened" ? 0.88 : hang ? 2.5 / this.sp.H : 1;
     let sc = baseScale;
     if (phase === "startled") sc = 1 + Math.sin(time * 40) * 0.015;
     this.group.scale.setScalar(sc);
@@ -407,26 +502,43 @@ export class GhostView {
     const localYaw = Math.atan2(dx, dz) - this.yawSmooth;
     const lx = Math.sin(this.nearestWrap(0, localYaw)) * 0.012;
     this.lookT.x += (lx - this.lookT.x) * Math.min(1, dt * 10);
-    for (let i = 0; i < this.pupils.length; i++) {
-      const pu = this.pupils[i];
-      pu.position.x += (this.pupilBase(i).x + this.lookT.x - pu.position.x) * 0.5;
-      const pulse = phase === "hunt" ? 1 + 0.25 * Math.sin(time * 9 + i) : phase === "frightened" ? 0.55 : 1;
-      pu.scale.setScalar(pulse * (phase === "startled" ? 1.4 : 1));
+    // de lejos el ojo es lo unico que llega: crece con la distancia para no quedarse en un pixel, y de vez en cuando parpadea
+    const far = smoothstep(4.5, 15, dist), shut = far > 0.05 && (time * 0.21 + this.kind * 0.37) % 1 > 0.975;
+    for (const [i, pu] of this.pupils.entries()) {
+      pu.position.x += (pu.userData.baseX + this.lookT.x - pu.position.x) * 0.5;
+      const pulse = phase === "hunt" ? 1 + 0.25 * Math.sin(time * 9 + i) : phase === "frightened" ? 0.55 : phase === "startled" ? 1.4 : spotting ? 1.6 : 1;
+      const size = pulse * (this.kind === 2 ? far * 3.6 : 1 + far * (this.kind === 1 ? 2.2 : 1.3));
+      pu.scale.set(size, shut ? size * 0.12 : size, size);
+      if (this.kind === 2) pu.visible = far > 0.02 && phase !== "eaten" && phase !== "dormant";
     }
-    this.pupilMat.color.copy(this.pupilHue).multiplyScalar(phase === "frightened" ? 0.9 : phase === "dormant" ? 0 : 2.6 + (phase === "hunt" ? Math.sin(time * 7) * 0.5 : 0));
+    this.pupilMat.color.copy(this.pupilHue).multiplyScalar(phase === "frightened" ? 0.9 : phase === "dormant" ? 0 : 2.6 + far * 1.6 + (phase === "hunt" ? Math.sin(time * 7) * 0.5 : 0));
 
     // brazos
     for (let i = 0; i < this.arms.length; i++) {
       const a = this.arms[i];
       const s = i === 0 ? -1 : 1;
-      if (phase === "frozen") {
+      if (hang) {
+        // le cuelgan hacia el suelo, por encima de la cabeza
+        a.root.rotation.set(Math.PI - 0.12 + Math.sin(time * 1.6 + i) * 0.06, 0, s * 0.14);
+        a.fore.rotation.set(0.12 + twitch * 3, 0, 0);
+      } else if (pose === "peek") {
+        // la mano del lado al que se inclina agarra la esquina
+        const grips = s * bodyRoll < 0;
+        a.root.rotation.set(grips ? -0.5 : 0.05, 0, s * (grips ? 1.15 : 0.08));
+        a.fore.rotation.set(grips ? -0.95 : 0.1, 0, 0);
+      } else if (pose === "still" || pose === "walk" || spotting) {
+        // los brazos le cuelgan, demasiado largos
+        const low = Math.min(0.85, sink); // agachado le llegarian al suelo: codos atras y manos por delante
+        a.root.rotation.set(0.03 + low * 0.9 + (pose === "walk" ? Math.sin(time * 5.2 + i * Math.PI) * 0.22 : 0), 0, s * (0.07 + low * 0.25));
+        a.fore.rotation.set(-0.06 - low * 2.6 - twitch * 4, 0, 0);
+      } else if (phase === "frozen") {
         // pose de "no me mires": brazos al frente, rigidos
         a.root.rotation.set(-1.45, 0, s * 0.18);
         a.fore.rotation.set(-0.2, 0, 0);
       } else if (phase === "hunt") {
         const sw = Math.sin(time * 5 + i * 3.1);
-        a.root.rotation.set(-0.25 + sw * 0.35, 0, s * (0.2 + 0.1 * Math.sin(time * 3.3)));
-        a.fore.rotation.set(-0.2 - Math.abs(sw) * 0.25, 0, 0);
+        a.root.rotation.set(mix(-0.25 + sw * 0.35, -1.5 + Math.sin(time * 8 + i * 2) * 0.12, reach), 0, s * mix(0.2 + 0.1 * Math.sin(time * 3.3), 0.1, reach));
+        a.fore.rotation.set(mix(-0.2 - Math.abs(sw) * 0.25, -0.12, reach), 0, 0);
       } else if (phase === "frightened") {
         a.root.rotation.set(-2.5, 0, s * 0.6 + Math.sin(time * 44) * 0.1);
         a.fore.rotation.set(-0.5, 0, 0);
@@ -448,7 +560,7 @@ export class GhostView {
     // sombra: cuerpo negro sin cara ni brillo propio; solo los ojos delatan que mira
     if (this.shadow) {
       this.bodyMat.color.set(0x000000);
-      this.bodyMat.emissive.set(0x240508); // reborde rojo muy tenue: se adivina el contorno en la oscuridad
+      this.bodyMat.emissive.set(0x0e0304); // reborde rojo muy tenue: se adivina el contorno en la oscuridad
       this.bodyMat.emissiveIntensity = 1;
       this.uniforms.uRim.value.setRGB(0.05, 0.006, 0.008);
       this.uniforms.uInner.value = 0;
@@ -460,14 +572,14 @@ export class GhostView {
 
     // luz deseada
     let li = 0;
-    if (phase === "hunt") li = 5.5;
+    if (phase === "hunt" || spotting) li = 5.5;
     else if (phase === "startled") li = 8 + Math.sin(time * 50) * 4;
     else if (phase === "frightened") li = 2.5;
     else if (phase === "frozen") li = 3;
     else if (phase === "dormant") li = 0.6;
     this.lightIntensity = li;
     // contorno: del color del fantasma, mas vivo cuando caza; azul y palpitante cuando huye
-    const rim = phase === "hunt" ? 0.5 + 0.1 * Math.sin(time * 7) : phase === "startled" ? 0.9 : phase === "frozen" ? 0.4 : phase === "frightened" ? 0.8 + blink : 0.12;
+    const rim = phase === "hunt" ? 0.5 + 0.1 * Math.sin(time * 7) : phase === "startled" || spotting ? 0.9 : phase === "frozen" ? 0.4 : phase === "frightened" ? 0.8 + blink : 0.12;
     if (phase === "frightened") this.uniforms.uRim.value.setRGB(0.16, 0.24, 1).multiplyScalar(rim);
     else this.uniforms.uRim.value.copy(this.glowColor).multiplyScalar(rim * this.ghostly);
     this.uniforms.uInner.value = phase === "hunt" ? 0.9 : phase === "startled" ? 1.4 : 0.45;
@@ -476,8 +588,16 @@ export class GhostView {
   /** Altura del centro de la cara respecto al suelo del fantasma. */
   get faceY(): number { return this.sp.H - this.sp.ry * 0.62; }
 
-  /** Fuerza el modo grito (para el susto de muerte). */
-  forceScream(): void { this.setPhase("hunt"); this.setMood("scream"); this.lightIntensity = 2.2; }
+  /** Coloca cabeza, torso y cintura, los de la tela y los que cuelgan de ella. */
+  private bend(tilt: number, stoop: number, sink: number): void {
+    this.uniforms.uBend.value.set(tilt, stoop, sink);
+    this.head.rotation.z = tilt;
+    this.torso.rotation.x = stoop;
+    this.torso.position.y = this.waist - sink;
+  }
+
+  /** Fuerza el modo grito y lo pone derecho (para el susto de muerte, que coloca la cara a mano). */
+  forceScream(): void { this.stoop = 0; this.bend(0, 0, 0); this.group.rotation.x = this.group.rotation.z = 0; this.setPhase("hunt"); this.setMood("scream"); this.lightIntensity = 2.2; }
 
   private shadow = false;
 
@@ -485,6 +605,7 @@ export class GhostView {
   setShadow(on: boolean): void {
     if (on === this.shadow) return;
     this.shadow = on;
+    for (const l of this.limbs) l.mat.color.setHex(on ? 0x000000 : l.hue);
     if (!on) this.setPhase(this.phase, true); // restaura colores y cara
   }
 
@@ -500,12 +621,6 @@ export class GhostView {
     this.pupilMat.transparent = !solid;
     this.pupilMat.opacity = a;
     this.bodyMat.needsUpdate = true;
-  }
-
-  private pupilBase(i: number): { x: number } {
-    const pu = this.pupils[i];
-    if (!pu.userData.baseX) pu.userData.baseX = pu.position.x;
-    return { x: pu.userData.baseX as number };
   }
 
   dispose(): void {

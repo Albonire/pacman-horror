@@ -8,6 +8,8 @@ const SIZE = 340;
 export class Radar {
   private ctx: CanvasRenderingContext2D;
   private pingAnim = 0;
+  /** Contacto que el sonar pinta y no existe (ver "blip" en scripts.ts). */
+  fake: { x: number; z: number; kind: FaceKind } | null = null;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     canvas.width = SIZE;
@@ -85,7 +87,8 @@ export class Radar {
     }
 
     // fantasmas
-    for (const g of sim.ghosts) {
+    const contacts: { x: number; z: number; kind: number; mode: string }[] = this.fake ? [...sim.ghosts, { ...this.fake, mode: "chase" }] : sim.ghosts;
+    for (const g of contacts) {
       const gx = ox + ((g.x / maze.worldWidth) + 0.5) * mapW;
       const gy = oy + ((g.z / maze.worldDepth) + 0.5) * mapH;
       const col = FACE_COLORS[g.kind as FaceKind].css;

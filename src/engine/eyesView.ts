@@ -31,8 +31,17 @@ export class EyesView {
   place(x: number, y: number, z: number, tx: number, tz: number, kind: FaceKind): void {
     this.group.position.set(x, y, z);
     this.group.rotation.y = Math.atan2(tx - x, tz - z);
+    // de lejos crecen un poco: al tamano real, a doce metros serian dos pixeles
+    this.group.scale.setScalar(Math.max(1, Math.min(2.1, Math.hypot(tx - x, tz - z) / 5.5)));
     this.ember.color.set(FACE_COLORS[kind].glow).multiplyScalar(3);
     this.glow.color.set(FACE_COLORS[kind].glow);
+  }
+
+  /** Los trae a una fraccion `f` de la distancia a la camara sin que se note, para que no los tape lo que haya en medio. */
+  nearer(cam: { x: number; y: number; z: number }, f: number): void {
+    const { position: p, scale } = this.group;
+    p.set(cam.x + (p.x - cam.x) * f, cam.y + (p.y - cam.y) * f, cam.z + (p.z - cam.z) * f);
+    scale.multiplyScalar(f);
   }
 
   /** 0 = cerrados, 1 = abiertos. */

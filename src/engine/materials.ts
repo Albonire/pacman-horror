@@ -121,7 +121,11 @@ export function addLiteRelief(m: THREE.MeshStandardMaterial, { deep, high, bump,
         vec3 rx = -dFdx(vViewPosition), ry = -dFdy(vViewPosition);
         vec3 r1 = cross(ry, normal), r2 = cross(normal, rx);
         float rd = dot(rx, r1);
-        normal = normalize(abs(rd) * normal - sign(rd) * (dFdx(rh) * r1 + dFdy(rh) * r2));
+        vec3 rg = sign(rd) * (dFdx(rh) * r1 + dFdy(rh) * r2);
+        // lo empinado no cabe en un pixel: se tumba y se vuelve mate, o serian puntos blancos que titilan al andar
+        float rs = length(rg) / max(abs(rd), 1e-7);
+        roughnessFactor = min(1.0, roughnessFactor + 0.55 * smoothstep(0.2, 0.9, rs));
+        normal = normalize(abs(rd) * normal - rg / (1.0 + 0.7 * rs));
       }`);
   };
   m.customProgramCacheKey = () => `${prevKey}|lite${deep}_${high}_${bump}_${band}`;

@@ -33,7 +33,7 @@ describe("ajustes y progreso", () => {
   });
 
   it("un progreso valido se conserva", () => {
-    const ok: Progress = { highScore: 4200, unlocked: 3, bestScoreByLevel: { "0": 900, "2": 1500 }, warningAccepted: true, completedRuns: 1, rankByLevel: { "0": "S", "2": "C" }, tapes: ["offices-0", "ward-2"], descent: { bestDepth: 7, bestScore: 9000, dailyKey: "2026-01-05", dailyDepth: 3, dailyScore: 1200 } };
+    const ok: Progress = { highScore: 4200, unlocked: 3, bestScoreByLevel: { "0": 900, "2": 1500 }, warningAccepted: true, completedRuns: 1, rankByLevel: { "0": "S", "2": "C" }, tapes: ["offices-0", "ward-2"], descent: { bestDepth: 7, bestScore: 9000, dailyKey: "2026-01-05", dailyDepth: 3, dailyScore: 1200 }, told: { power: 2, mazeShift: 1 } };
     expect(sanitizeProgress(ok, 6)).toEqual(ok);
   });
 
@@ -44,10 +44,11 @@ describe("ajustes y progreso", () => {
   });
 
   it("rangos, cintas y marcas del descenso corruptos se descartan", () => {
-    const bad = { ...DEFAULT_PROGRESS, rankByLevel: { "0": "Z", "9": "S", "1": "A" }, tapes: ["offices-0", "offices-0", "x-9", 4], descent: { bestDepth: -3, dailyKey: "ayer", bestScore: "mil" } } as unknown as Progress;
+    const bad = { ...DEFAULT_PROGRESS, rankByLevel: { "0": "Z", "9": "S", "1": "A" }, tapes: ["offices-0", "offices-0", "x-9", 4], told: { power: -1, inventado: 3, gasp: "dos", steam: 1.7 }, descent: { bestDepth: -3, dailyKey: "ayer", bestScore: "mil" } } as unknown as Progress;
     const p = sanitizeProgress(bad, 6);
     expect(p.rankByLevel).toEqual({ "1": "A" });
     expect(p.tapes).toEqual(["offices-0"]);
+    expect(p.told).toEqual({ power: 0, gasp: 0, steam: 1 });
     expect(p.descent).toEqual(DEFAULT_PROGRESS.descent);
   });
 

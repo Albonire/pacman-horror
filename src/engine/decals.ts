@@ -11,6 +11,9 @@ import { addLiteRelief, sharedUniforms } from "./materials";
 
 export { buildPigmentPalette };
 
+/** Las marcas van pegadas al muro: se dibujan antes que todo lo translucido, o se verian a traves del vapor y de los velos. */
+export const MARK_ORDER = -2;
+
 export type DecalKind = "hand" | "smear" | "scratch" | "scribble" | "eyes" | "pacman" | "warning" | "sign" | "neon" | "drip" | "sore";
 
 export interface DecalSpec {
@@ -61,6 +64,15 @@ export function wallRuns(maze: Maze): WallRun[] {
   return out;
 }
 
+/** True si ahi caben `w` x `h` metros (centro a `at` del principio del tramo) sin pisar otra marca ni quedar tras un mueble. */
+export function fitsOn(run: WallRun, at: number, y: number, w: number, h: number, solid: readonly THREE.Box3[]): boolean {
+  if (run.taken.some((t) => Math.abs(t.s - at) < (t.w + w) * 0.44 && Math.abs(t.y - y) < (t.h + h) * 0.42)) return false;
+  // el hueco desde el que se mira, hasta 75 cm del muro
+  FIT_BOX.setFromCenterAndSize(FIT_MID.set(run.x + run.nz * at + run.nx * 0.35, y, run.z - run.nx * at + run.nz * 0.35), FIT_SIZE.set(run.nx ? 0.8 : w * 0.92, h * 0.9, run.nz ? 0.8 : w * 0.92));
+  return !solid.some((b) => b.intersectsBox(FIT_BOX));
+}
+const FIT_BOX = new THREE.Box3(), FIT_MID = new THREE.Vector3(), FIT_SIZE = new THREE.Vector3();
+
 export interface PlacedMark { kind: number; x: number; y: number; z: number; nx: number; nz: number; w: number; h: number; turn: number }
 
 /**
@@ -68,17 +80,14 @@ export interface PlacedMark { kind: number; x: number; y: number; z: number; nx:
  * otra y ninguna queda detras de una de las cajas `solid` (muebles, taquillas, tuberias).
  */
 export function placeMarks(runs: WallRun[], kinds: readonly { kind: DecalKind; weight: number; y?: readonly [number, number] }[], count: number, rng: () => number, solid: readonly THREE.Box3[] = []): PlacedMark[] {
-  const out: PlacedMark[] = [], total = kinds.reduce((a, k) => a + k.weight, 0), metres = runs.reduce((a, r) => a + r.len, 0), M = 0.05, box = new THREE.Box3(), mid = new THREE.Vector3(), size = new THREE.Vector3();
+  const out: PlacedMark[] = [], total = kinds.reduce((a, k) => a + k.weight, 0), metres = runs.reduce((a, r) => a + r.len, 0), M = 0.05;
   if (!total || !metres) return out;
   const put = (run: WallRun, i: number, h: number, s: number, y: number): boolean => {
     const { aspect, turn } = SHAPES[kinds[i].kind], fit = Math.min(1, (run.len - 2 * M) / (h * aspect));
     if (fit < 0.68) return false;
     const w = h * aspect * fit, hh = h * fit, at = Math.max(M + w / 2, Math.min(run.len - M - w / 2, s)), x = run.x + run.nz * at, z = run.z - run.nx * at;
     const yy = kinds[i].kind === "drip" ? WALL_H - hh / 2 - 0.01 : Math.max(hh / 2 + 0.12, Math.min(WALL_H - hh / 2 - 0.1, y));
-    if (run.taken.some((t) => Math.abs(t.s - at) < (t.w + w) * 0.44 && Math.abs(t.y - yy) < (t.h + hh) * 0.42)) return false;
-    // el hueco desde el que se mira, hasta 75 cm del muro
-    box.setFromCenterAndSize(mid.set(x + run.nx * 0.35, yy, z + run.nz * 0.35), size.set(run.nx ? 0.8 : w * 0.92, hh * 0.9, run.nz ? 0.8 : w * 0.92));
-    if (solid.some((b) => b.intersectsBox(box))) return false;
+    if (!fitsOn(run, at, yy, w, hh, solid)) return false;
     run.taken.push({ s: at, y: yy, w, h: hh });
     out.push({ kind: i, x, y: yy, z, nx: run.nx, nz: run.nz, w, h: hh, turn: (rng() - 0.5) * 2 * turn });
     return true;
@@ -147,7 +156,7 @@ function neonMaterial(map: THREE.Texture): THREE.MeshBasicMaterial {
   return m;
 }
 
-function material(kind: DecalKind, map: THREE.Texture, matte: boolean): THREE.Material {
+export function markMaterial(kind: DecalKind, map: THREE.Texture, matte: boolean): THREE.Material {
   if (kind === "neon") return neonMaterial(map);
   const plate = kind === "sign" || kind === "warning";
   const m = new THREE.MeshStandardMaterial({
@@ -159,27 +168,35 @@ function material(kind: DecalKind, map: THREE.Texture, matte: boolean): THREE.Ma
   return m;
 }
 
+export interface Decals {
+  group: THREE.Group;
+  /** Tramos de muro con lo que ya tienen puesto, y las cajas de lo que hay apoyado en ellos. */
+  runs: WallRun[];
+  solid: THREE.Box3[];
+}
+
 /** Coloca las marcas del nivel (siempre las mismas para la misma semilla). `solid`: lo que ya esta apoyado en los muros. */
-export function buildDecals(sim: Simulation, specs: readonly DecalSpec[], density = 1, solid: readonly THREE.Object3D[] = []): THREE.Group {
+export function buildDecals(sim: Simulation, specs: readonly DecalSpec[], density = 1, solid: readonly THREE.Object3D[] = []): Decals {
   const group = new THREE.Group(), { maze } = sim, rng = mulberry32(sim.level.seed ^ 0xdec41);
   const list = drawings(specs), runs = wallRuns(maze), spawn = maze.cellToWorld(sim.layout.player[0], sim.layout.player[1]);
   // el sitio en el que se nace queda limpio
   const start = new THREE.Box3(new THREE.Vector3(spawn.x - 4.5, 0, spawn.z - 4.5), new THREE.Vector3(spawn.x + 4.5, WALL_H, spawn.z + 4.5)), at = new THREE.Vector3();
   let faces = 0;
   for (const r of runs) for (let s = CELL / 2; s < r.len; s += CELL) if (!start.containsPoint(at.set(r.x + r.nz * s, 1, r.z - r.nx * s))) faces++;
-  const placed = placeMarks(runs, list, Math.round((faces / 7) * density), rng, [start, ...solid.map((o) => new THREE.Box3().setFromObject(o))]);
+  const boxes = solid.map((o) => new THREE.Box3().setFromObject(o));
+  const placed = placeMarks(runs, list, Math.round((faces / 7) * density), rng, [start, ...boxes]);
   const plane = new THREE.PlaneGeometry(1, 1), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, "YXZ"), pos = new THREE.Vector3(), size = new THREE.Vector3();
   list.forEach((d, i) => {
     const mine = placed.filter((p) => p.kind === i);
     if (!mine.length) return;
-    const mesh = new THREE.InstancedMesh(plane, material(d.kind, paint(d, (sim.level.seed % 997) + 17 + i * 13), (d.spec.cover ?? 0) > 5), mine.length);
+    const mesh = new THREE.InstancedMesh(plane, markMaterial(d.kind, paint(d, (sim.level.seed % 997) + 17 + i * 13), (d.spec.cover ?? 0) > 5), mine.length);
     mine.forEach((p, k) => mesh.setMatrixAt(k, m4.compose(pos.set(p.x, p.y, p.z), q.setFromEuler(e.set(0, Math.atan2(p.nx, p.nz), p.turn)), size.set(p.w, p.h, 1))));
     mesh.frustumCulled = false;
-    mesh.renderOrder = 2;
+    mesh.renderOrder = MARK_ORDER;
     mesh.name = d.text ? `${d.kind}: ${d.text}` : `${d.kind} ${d.variant}`;
     group.add(mesh);
   });
-  return group;
+  return { group, runs, solid: boxes };
 }
 
 const BLOOD = "#7d0b0e", OXIDE = "#8c2417", TEAL = "#1d5a78", MINT = "#2f6a52";

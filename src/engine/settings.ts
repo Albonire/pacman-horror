@@ -3,8 +3,11 @@
 import { CAMPAIGN } from "../config/campaign";
 import { TAPES } from "../config/tapes";
 import { RANKS, type Rank } from "../sim/rank";
+import { NOTICES } from "./notices";
 
 export type ScareLevel = "full" | "reduced" | "nofullscreen" | "off";
+/** Si se admite que una cara llene la pantalla: al morir, en un susto o detras del fin de partida. */
+export const showsFaces = (level: ScareLevel): boolean => level === "full" || level === "reduced";
 export type Quality = "high" | "medium" | "low";
 export type ControlMode = "mouse" | "keyboard";
 
@@ -51,6 +54,8 @@ export interface Progress {
   /** Cintas archivadas (id "tema-indice"). */
   tapes: string[];
   descent: DescentRecord;
+  /** Cuantas veces se ha leido cada aviso (ver notices.ts). */
+  told: Record<string, number>;
 }
 
 /** Marcas del modo Descenso. `daily*` son las del ultimo dia jugado. */
@@ -71,6 +76,7 @@ export const DEFAULT_PROGRESS: Progress = {
   rankByLevel: {},
   tapes: [],
   descent: { bestDepth: 0, bestScore: 0, dailyKey: "", dailyDepth: 0, dailyScore: 0 },
+  told: {},
 };
 
 const SETTINGS_KEY = "umbral.settings.v1";
@@ -148,6 +154,10 @@ export function sanitizeProgress(p: Progress, levelCount: number): Progress {
   }
   const known = new Set(TAPES.map((t) => t.id));
   const tapes = Array.isArray(p.tapes) ? [...new Set(p.tapes)].filter((t) => known.has(t)) : [];
+  const told: Record<string, number> = {};
+  if (p.told && typeof p.told === "object") {
+    for (const [k, v] of Object.entries(p.told)) if (k in NOTICES) told[k] = Math.floor(num(v, 0));
+  }
   const d: Partial<DescentRecord> = p.descent && typeof p.descent === "object" ? p.descent : {};
   return {
     highScore: num(p.highScore, 0),
@@ -157,6 +167,7 @@ export function sanitizeProgress(p: Progress, levelCount: number): Progress {
     completedRuns: Math.floor(num(p.completedRuns, 0)),
     rankByLevel: ranks,
     tapes,
+    told,
     descent: {
       bestDepth: Math.floor(num(d.bestDepth, 0)),
       bestScore: num(d.bestScore, 0),

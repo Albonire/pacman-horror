@@ -29,6 +29,7 @@ import { disposeFaceCache, GhostView } from "./ghostView";
 import { triggerBiteHaptics } from "./haptics";
 import { Input } from "./input";
 import { fieldOptions, LevelView } from "./levelView";
+import { forTouch, NOTICE_GAP, NOTICES, type Notice, type NoticeId } from "./notices";
 import { applyLightField, lfUniforms } from "./lightField";
 import { Dust, Puffs } from "./atmosphere";
 import { sharedUniforms } from "./materials";
@@ -87,6 +88,16 @@ const BEAM_HAZE = 0.0016;
 const AMBIENT_KEEP = 0.5;
 /** Luz que el aire recoge por metro (charcos de luz bajo las lamparas). */
 const AIR_GLOW = 0.02;
+
+/** Menu: cuando titila la luz (s) y a cuantos metros esta entonces quien habia al fondo. Despues del ultimo, ya no hay nadie. */
+const WATCHER = [[0, 17], [8, 10.5], [10.5, 7.6], [12.4, 5.2], [13.7, 3.4]] as const, WATCHER_GONE = 14.6, WATCHER_CYCLE = 22;
+
+const ramp = (a: number, b: number, t: number): number => { const k = clamp((t - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+/** Hasta donde se camina al salir: metros desde el centro de la celda de la puerta (la escalera empieza en el fondo). */
+const STAIRS_AT = K.CELL / 2 - 0.28;
+/** Abrir los ojos (0 = del todo, 1 = cerrados): negro, un intento a medias que se cierra y, por fin, el pasillo. */
+const EYES_OPEN = 2.1;
+const eyelids = (t: number): number => 1 - 0.72 * ramp(0.45, 0.9, t) + 0.6 * ramp(0.95, 1.15, t) - 0.88 * ramp(1.25, EYES_OPEN, t);
 
 /** Avance (0..1) de la racha dentro del escalon actual; 1 en el ultimo. */
 function streakProgress(n: number): number {
@@ -162,7 +173,7 @@ export class Game {
   private resizeObs: ResizeObserver;
   private onWindowResize = () => this.onResize();
   private onContextLost = (e: Event) => { e.preventDefault(); this.contextLost = true; if (this.phase === "playing") this.pause(); };
-  private onContextRestored = () => { this.contextLost = false; this.onResize(); this.hud.message("Se recupero la tarjeta grafica.", 3, "warn"); };
+  private onContextRestored = () => { this.contextLost = false; this.onResize(); this.hud.message("Se recuperó la tarjeta gráfica.", 3, "warn"); };
   private contextLost = false;
   private onVisibility = () => { if (document.hidden && this.phase === "playing") this.pause(); };
   /** Instante del ultimo cambio de pantalla completa: perder el bloqueo del raton justo entonces no es una pausa del jugador. */
@@ -171,6 +182,8 @@ export class Game {
 
   // estado de juego
   private tension = 0;
+  /** 0..1: con la salida abierta, lo que aprieta el zumbido de fondo segun lo cerca que este. */
+  private escape = 0;
   private tensionTarget = 0;
   private tensionTimer = 0;
   private distField: Int16Array | null = null;
@@ -179,10 +192,19 @@ export class Game {
   private exhaustFx = 0;
   private hitStop = 0;
   private outroT = -1;
+  /** Paseo de la camara al salir: de donde a donde, mirando a la escalera. `awaited`: abajo hay alguien. */
+  private outro = { x0: 0, z0: 0, x1: 0, z1: 0, yaw: 0, awaited: false };
   private dyingGhost = -1;
   private yawVel = 0;
   private pitchVel = 0;
   private lightsMul = 1;
+  /** Oscuridad cerrada (sin luces de emergencia) y cuanto da la linterna: los toca el director de sustos. */
+  private pitchDark = false;
+  private beamMul = 1;
+  /** Que sustos han salido y cuando, en segundos de juego: vale entre niveles para no repetir el primero de cada uno. */
+  private readonly scareMemory = new Map<string, number>();
+  private playClock = 0;
+  private readonly probe = new THREE.Color();
   private dotStreak = 0;
   private dotStreakT = 0;
   private lowBatteryT = 0;
@@ -193,6 +215,7 @@ export class Game {
   private attractX = 0;
   private watchT = 0;
   private watchN = 0;
+  private pauseN = 0;
   private mistT = 0;
   private steamAcc = 0;
 
@@ -345,8 +368,10 @@ export class Game {
     this.input.mode = this.settings.controlMode;
     this.rig.override = null;
     this.rig.pitch = 0;
+    this.director?.cancel();
     this.hud.setVisible(true);
     this.setPhase("playing");
+    this.openEyes(false);
     if (this.run && this.run.mode !== "campaign") this.saveDescent();
     if (this.input.needsLock) this.input.requestLock();
     this.lockHintT = 0;
@@ -414,7 +439,6 @@ export class Game {
     this.input.capture = false;
     this.input.releaseLock();
     this.scare.endDeath();
-    this.hud.setVisible(false);
     this.run = null;
     this.audio.resume();
     await this.loadLevel(this.menuLevel, "normal", null);
@@ -579,6 +603,7 @@ export class Game {
 
   private async loadLevel(index: number, diff: DifficultyId, run: RunState | null): Promise<void> {
     this.setPhase("loading");
+    this.hud.setVisible(false); // el del nivel anterior no se queda detras de la ficha del siguiente
     await nextFrame();
     if (this.disposed) return;
     this.clearLevel();
@@ -603,6 +628,7 @@ export class Game {
     this.scene.add(this.view.group);
     const opt = fieldOptions(this.settings.quality);
     applyLightField(this.pacman.group, opt);
+    applyLightField(this.eyes.group, opt);
     this.smoke.clear();
     for (const g of this.sim.ghosts) {
       const gv = new GhostView(g.kind as FaceKind, opt);
@@ -615,20 +641,21 @@ export class Game {
       this.scene.add(av.group);
       this.apparitions.set(k, av);
     }
-    const game = this;
+    const game = this, { view } = this;
     this.director = new ScareDirector({
       get sim() { return game.sim!; },
-      rig: this.rig,
-      audio: this.audio,
-      scare: this.scare,
-      settings: () => this.settings,
+      audio: this.audio, scare: this.scare, camera: this.rig.camera, lamps: view, writing: view.writing, eyes: this.eyes, radar: this.radar,
+      figure: (kind) => this.apparitions.get(kind)!,
+      setLights: (mul, pitch) => { this.lightsMul = mul; this.pitchDark = pitch; },
+      setBeam: (mul) => { this.beamMul = mul; },
+      lightAt: (x, z) => { const c = view.field.sample(x, z, this.probe); return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; },
+      addTrauma: (t) => this.rig.addTrauma(t),
+      level: () => this.settings.scares,
+      darkness: () => this.darkness,
       tension: () => this.tension,
       ambientScale: () => (this.run ? DIFFICULTIES[this.run.diff].ambientScares : 1) * (this.settings.scares === "off" ? 0.7 : 1),
-      apparition: (kind) => this.apparitions.get(kind)!,
-      setLightsMul: (v) => { this.lightsMul = v; },
-      hudMessage: (t) => this.hud.message(t, 2, "warn"),
-      darkness: () => this.darkness,
-      eyes: this.eyes,
+      memory: this.scareMemory,
+      now: () => this.playClock,
     });
     this.applyTheme(theme);
     this.audio.setTheme(level.theme);
@@ -679,7 +706,7 @@ export class Game {
 
   private resetRuntime(): void {
     const sim = this.sim!;
-    this.tension = 0; this.tensionTarget = 0; this.distField = null;
+    this.tension = 0; this.tensionTarget = 0; this.escape = 0; this.distField = null;
     this.hitStop = 0; this.outroT = -1; this.dyingGhost = -1;
     this.lightsMul = 1; this.dotStreak = 0; this.levelTime = 0;
     this.hud.showTape(null);
@@ -688,6 +715,7 @@ export class Game {
     this.rig.trauma = 0;
     this.exhaustFx = 0;
     this.adapt = 0;
+    this.openT = -1; this.watchT = 0;
     this.fx.blackout = 0; this.fx.staticNoise = 0; this.fx.flash = 0; this.fx.glitch = 0; this.fx.blur = 0;
     this.rig.mode = "fp";
     this.pacman.group.visible = false;
@@ -730,7 +758,11 @@ export class Game {
   private newRank = false;
   private biteReq = false;
   private interactReq = false;
-  private freezeHintShown = false;
+  /** Segundos desde que se abrieron los ojos al entrar o al reaparecer (-1: ya esta), y si fue tras morir. */
+  private openT = -1;
+  private woke = false;
+  /** Cuando salio cada aviso por ultima vez (reloj del motor). */
+  private toldAt = new Map<NoticeId, number>();
   /** Cuan dentro de una zona oscura esta el jugador (0..1, suavizado). */
   private darkness = 0;
   private readonly steamLight = new THREE.Color();
@@ -854,7 +886,6 @@ export class Game {
     this.fx.aberration *= Math.exp(-dt * 4);
     this.fx.staticNoise *= Math.exp(-dt * 5);
     this.fx.flash = Math.max(0, this.fx.flash - dt * 3.2);
-    if (this.phase !== "dying" && this.phase !== "levelclear") this.fx.blackout = Math.max(0, this.fx.blackout - dt * 2);
 
     switch (this.phase) {
       case "playing": this.updatePlaying(dt); break;
@@ -876,8 +907,8 @@ export class Game {
     const sim = this.sim!;
     this.attractX += dt * 0.55;
     const lim = sim.maze.tunnelLimit - 2;
-    if (this.attractX > lim) { this.attractX = -lim; this.watchT = 0; }
-    if (this.phase === "menu") this.updateWatcher(dt, lim);
+    if (this.attractX > lim) { this.attractX = -lim; this.watchT = 0; this.director?.stage.hide(); }
+    if (this.phase === "menu" || this.phase === "briefing") this.updateWatcher(dt, lim);
     const z = sim.maze.cellToWorld(0, sim.maze.tunnelRow).z;
     const pos = new THREE.Vector3(this.attractX, K.EYE_H + Math.sin(this.time * 0.9) * 0.015, z + Math.sin(this.time * 0.31) * 0.25);
     // en pantallas anchas el pasillo queda a la derecha, donde no hay texto
@@ -887,25 +918,29 @@ export class Game {
     if (this.phase === "menu" || this.phase === "briefing" || this.phase === "loading") this.audio.update(this.audioFrame(0));
   }
 
-  /** Menu: de vez en cuando la luz falla y, al volver, hay alguien de pie en el pasillo. Cada vez mas cerca. */
+  /**
+   * Menu y ficha: al fondo del pasillo hay alguien de pie con los ojos cerrados. La luz titila y, al volver, los tiene abiertos;
+   * cada vez que titila esta mas cerca, y la ultima ya no hay nadie. En la ficha y con los sustos apagados se queda lejos.
+   */
   private updateWatcher(dt: number, lim: number): void {
-    const sim = this.sim!;
-    const APPEAR = 8, LEAVE = 13.5, CYCLE = 19, DIP = 0.2;
-    const t0 = this.watchT;
-    this.watchT += dt;
-    const t = this.watchT;
-    const g = sim.ghosts[this.watchN % sim.ghosts.length];
-    if (t0 < APPEAR && t >= APPEAR) {
-      const x = this.attractX + [10, 8.2, 6.8][this.watchN % 3];
-      if (x < lim) {
-        const w = sim.maze.cellToWorld(0, sim.maze.tunnelRow);
-        g.mode = "chase"; g.frozen = true; g.x = x; g.z = w.z;
-      }
+    const stage = this.director?.stage, near = this.phase === "menu" && this.settings.scares !== "off";
+    if (!stage) return;
+    const t0 = this.watchT, t = (this.watchT += dt), steps = near ? WATCHER : WATCHER.slice(0, 2);
+    const z = this.sim!.maze.cellToWorld(0, this.sim!.maze.tunnelRow).z;
+    for (const [at, d] of steps) {
+      if (at ? t0 >= at || t < at : t0 > 0) continue;
+      const x = this.attractX + d;
+      if (x > lim) { stage.hide(); break; }
+      const g = stage.figure((this.watchN % 4) as FaceKind, x, z, { yaw: -Math.PI / 2, roll: d < 6 ? 0.3 : 0 });
+      if (!at) g.mode = "dormant";
+      this.audio.playAt("lamp", x, 3, z);
     }
-    if (t0 < LEAVE && t >= LEAVE) { g.frozen = false; g.resetToSpawn(sim.maze, "dormant"); }
-    if (t >= CYCLE) { this.watchT = 0; this.watchN++; }
-    const dip = (a: number) => t > a - DIP && t < a + DIP * 0.4;
-    this.lightsMul = dip(APPEAR) || dip(LEAVE) || t < 0.1 ? 0.03 : 1;
+    if (t0 < WATCHER_GONE && t >= WATCHER_GONE) stage.hide();
+    if (t >= WATCHER_CYCLE) { this.watchT = 0; this.watchN++; }
+    const dip = (a: number, secs: number) => t > a - secs && t < a + 0.08;
+    const dark = steps.some(([at]) => dip(at, 0.2)) || dip(WATCHER_GONE, 0.45) || dip(WATCHER_CYCLE, 0.2);
+    this.lightsMul = dark ? 0 : 1;
+    this.pitchDark = dark;
   }
 
   // -------------------------------------------------------------------------------------
@@ -937,17 +972,21 @@ export class Game {
       if (ed !== null) {
         const w = sim.maze.cellToWorld(sim.maze.exit[0], sim.maze.exit[1]);
         const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz) || 1;
-        this.audio.playBeacon(p.x + (dx / d) * 6, 1.2, p.z + (dz / d) * 6);
+        this.audio.playAt("beacon", p.x + (dx / d) * 6, 1.2, p.z + (dz / d) * 6);
       }
     }
     const ih = sim.interactHint;
     const hideKind = sim.interactHideKind;
-    const keyTag = this.input.touchActive ? "Toca" : "E:";
-    const hideLabel =
-      hideKind === "vent" ? `${keyTag} meterte en el conducto` :
-      hideKind === "table" ? `${keyTag} esconderte bajo la mesa` :
-      `${keyTag} esconderte en el armario`;
-    const interactHint = ih === "tape" ? `${keyTag} recoger la cinta (suena en alto)` : ih === "hide" ? hideLabel : ih === "switch" ? `${keyTag} encender la luz (hace ruido)` : ih === "leave" ? null : null; // dentro del escondite la ayuda va en la etiqueta inferior, no en el centro
+    // con teclado, "E: esconderte..."; con el dedo ya se enciende el boton, y basta con decir que se puede. Dentro del escondite
+    // la ayuda va en la etiqueta inferior, no en el centro
+    const say = (keys: string, touch: string) => (this.input.touchActive ? touch : `E: ${keys}`);
+    const interactHint =
+      ih === "tape" ? say("recoger la cinta (suena en alto)", "Recoge la cinta (suena en alto)") :
+      ih === "switch" ? say("encender la luz (hace ruido)", "Enciende la luz (hace ruido)") :
+      ih !== "hide" ? null :
+      hideKind === "vent" ? say("meterte en el conducto", "Métete en el conducto") :
+      hideKind === "table" ? say("esconderte bajo la mesa", "Escóndete bajo la mesa") :
+      say("esconderte en el armario", "Escóndete en el armario");
     if (this.input.needsLock && !this.input.locked) {
       this.lockHintT += dt;
       if (interactHint) this.hud.showHint(interactHint);
@@ -969,10 +1008,14 @@ export class Game {
     sim.update(dt, { forward: axes.forward, strafe: axes.strafe, sprint: this.input.sprint, sonar: this.input.sonar, bite: this.biteReq, interact: this.interactReq, lookBack: this.input.lookBack });
     this.biteReq = false; this.interactReq = false;
     this.levelTime += dt;
+    this.playClock += dt;
     if (this.run) this.run.totalTime += dt;
 
+    this.updateOpening(dt);
     this.handleEvents(sim.drainEvents());
     this.director?.update(dt);
+    // durante el golpe y el descanso el laberinto tampoco hace de las suyas
+    sim.envHold = this.director?.phase === "peak" || this.director?.phase === "relief";
     this.updateSonar(dt);
     this.updateTension(dt);
     this.updateHeartbeat(dt);
@@ -982,7 +1025,7 @@ export class Game {
     // bateria baja: parpadeo de la linterna y aviso
     if (p.lightOn && p.battery < 22) {
       this.lowBatteryT += dt;
-      if (this.lowBatteryT > 8) { this.lowBatteryT = 0; this.hud.message("Batería baja", 1.6, "warn"); }
+      if (this.lowBatteryT > 8) { this.lowBatteryT = 0; this.tell("batteryLow"); }
     }
 
     if (sim.state === "caught") this.beginDeath();
@@ -1027,6 +1070,9 @@ export class Game {
       this.tensionTarget = t;
     }
     this.tension += (this.tensionTarget - this.tension) * Math.min(1, dt * (this.tensionTarget > this.tension ? 3 : 1.2));
+    // la huida final: ya no suelta, crece hasta la puerta y se corta en seco al cruzarla
+    const w = sim.maze.cellToWorld(sim.maze.exit[0], sim.maze.exit[1]), left = Math.hypot(w.x - sim.player.x, w.z - sim.player.z);
+    this.escape += ((sim.exitUnlocked ? 0.4 + 0.45 * clamp(1 - left / 26, 0, 1) : 0) - this.escape) * Math.min(1, dt * 0.6);
   }
 
   private updateHeartbeat(dt: number): void {
@@ -1048,6 +1094,19 @@ export class Game {
   // -------------------------------------------------------------------------------------
   // Eventos de la simulacion
   // -------------------------------------------------------------------------------------
+
+  /** Ensena un aviso, si aun le quedan veces. `extra` completa el texto. */
+  private tell(id: NoticeId, extra = ""): void {
+    const { text, secs, tone, times }: Notice = NOTICES[id];
+    if (times !== undefined) {
+      const seen = this.progress.told[id] ?? 0;
+      if (seen >= times || this.time - (this.toldAt.get(id) ?? -1e9) < NOTICE_GAP) return;
+      this.toldAt.set(id, this.time);
+      this.progress = { ...this.progress, told: { ...this.progress.told, [id]: seen + 1 } };
+      saveProgress(this.progress);
+    }
+    this.hud.message((this.input.touchActive ? forTouch(text) : text) + extra, secs, tone);
+  }
 
   private handleEvents(events: SimEvent[]): void {
     const sim = this.sim!;
@@ -1071,11 +1130,11 @@ export class Game {
           this.rig.fovPunch = 10;
           this.fx.flash = 0.35; this.fx.flashColor = [1, 0.85, 0.4];
           this.hud.flash("#ffb02e", 0.25, 0.4);
-          this.hud.message("¡PODER! Devóralos", 2.5, "good");
+          this.tell("power");
           break;
         }
         case "powerEnd":
-          this.hud.message("El poder se agota", 1.6, "warn");
+          this.tell("powerEnd");
           this.audio.playPowerEnd();
           break;
         case "ghostEaten": {
@@ -1093,7 +1152,7 @@ export class Game {
         case "fruitSpawn":
           view.fruit.show(e.x, e.z);
           this.audio.playFruitSpawn();
-          this.hud.message(`Ha aparecido: ${FRUIT_NAMES[this.level.fruit]}`, 2.2, "info");
+          this.tell("fruit", FRUIT_NAMES[this.level.fruit]);
           break;
         case "fruitExpire": view.fruit.hide(); break;
         case "fruitEaten": {
@@ -1102,7 +1161,7 @@ export class Game {
           this.particles.burst(e.x, 0.9, e.z, 30, 2.6, 0.9, 0.08, 0xff4a4a, 1);
           const sp = this.project(e.x, 1.2, e.z);
           this.hud.popup(`+${e.points}`, "bonus", sp?.x, sp?.y);
-          this.hud.message("Energía recuperada", 1.8, "good");
+          this.tell("energy");
           break;
         }
         case "ghostWake":
@@ -1113,40 +1172,46 @@ export class Game {
           this.audio.playStartle(e.ghost);
           this.rig.addTrauma(0.12);
           break;
+        case "spotted": {
+          if (!e.silent) this.audio.playAt("crack", e.x, 1.9, e.z);
+          this.director?.impulse(0.12);
+          // si lo estas mirando tu a el, se para el mundo: calla el fondo y la vista se estrecha
+          const p = sim.player, dx = e.x - p.x, dz = e.z - p.z, [fx, fz] = p.viewVec();
+          if (fx * dx + fz * dz < 0.6 * Math.hypot(dx, dz)) break;
+          this.audio.duck?.(0.3, sim.diff.stare);
+          this.rig.fovPunch = -7;
+          break;
+        }
         case "waveChange": this.audio.playWaveChange(e.mode === "chase"); break;
         case "caught": break; // se gestiona al terminar el update
         case "exitUnlocked":
           this.audio.playExitUnlocked();
-          this.hud.message("SALIDA ABIERTA. Corre.", 4, "good");
-          this.fx.flash = 0.3; this.fx.flashColor = [0.4, 1, 0.55];
+          this.tell("exit");
           this.rig.addTrauma(0.3);
           break;
         case "levelComplete": break;
         case "extraLife":
           this.audio.playExtraLife();
-          this.hud.message("¡Vida extra!", 2.4, "good");
+          this.tell("extraLife");
           break;
         case "wrap": if (e.who === "player") { this.lastWrapT = this.time; this.audio.playWrap(); } break;
         case "step": this.audio.playStep(e.running); break;
-        case "exhausted": this.audio.playExhausted(); this.hud.message("Sin aliento", 1.8, "warn"); break;
+        case "exhausted": this.audio.playExhausted(); this.tell("exhausted"); break;
         case "recovered": this.audio.playRecovered(); break;
-        case "batteryDead": this.audio.playBatteryDead(); this.hud.message("Sin batería: la luz se apaga", 2.4, "warn"); break;
+        case "batteryDead": this.audio.playBatteryDead(); this.tell("batteryDead"); break;
         case "frozen":
           this.audio.playFreeze(e.frozen);
-          if (e.frozen && !this.freezeHintShown) {
-            this.freezeHintShown = true;
-            this.hud.message("El Estático no se mueve mientras lo miras con luz. Si apartas la vista, se lanza.", 5, "info");
-          }
+          if (e.frozen) this.tell("static");
           break;
         case "battery":
           this.audio.playPickup();
           this.particles.burst(e.x, 0.7, e.z, 18, 1.6, 0.7, 0.06, 0x7dff6a, 0.5);
-          this.hud.message("Pila: la linterna se recarga", 1.8, "good");
+          this.tell("battery");
           break;
         case "switch":
           this.audio.playSwitch();
           this.rig.addTrauma(0.2);
-          this.hud.message(e.alerted > 0 ? "La luz vuelve... y algo te oyó" : "La luz vuelve unos segundos", 2.4, e.alerted > 0 ? "warn" : "info");
+          this.tell(e.alerted > 0 ? "switchHeard" : "switch");
           break;
         case "streak":
           this.audio.playStreak(e.mult);
@@ -1161,6 +1226,7 @@ export class Game {
           this.rig.addTrauma(0.22);
           this.fx.aberration = Math.max(this.fx.aberration, 0.5);
           this.hud.popup(`POR UN PELO +${e.points}`, "bonus", 0.5, 0.36);
+          this.director?.impulse(0.25);
           break;
         case "tape": {
           const tape = findTape(sim.level.theme, e.index);
@@ -1173,23 +1239,17 @@ export class Game {
             saveProgress(this.progress);
           }
           this.hud.showTape(tape, this.progress.tapes.length, TAPES.length, 11);
-          if (e.alerted > 0) this.hud.message("La cinta suena... y algo la ha oído", 2.4, "warn");
+          if (e.alerted > 0) this.tell("tapeHeard");
           break;
         }
         case "gasp":
           this.audio.playGasp();
           this.rig.addTrauma(0.25);
-          this.hud.message("Te falta el aire", 1.6, "warn");
+          this.tell("gasp");
           break;
         case "hide": {
           this.audio.playHide(e.inside);
-          if (e.inside) {
-            const spotMsg =
-              e.kind === "vent" ? "Conducto bajo: discreto · mantén el pulso con [Espacio]" :
-              e.kind === "table" ? "Bajo la mesa: vista amplia · mantén el pulso con [Espacio]" :
-              "En el armario: mantén el pulso con [Espacio]";
-            this.hud.message(e.seen ? "¡Te vieron esconderte! Sal o prepárate" : spotMsg, 2.6, e.seen ? "warn" : "info");
-          }
+          if (e.inside) this.tell(e.seen ? "hideSeen" : `hide${e.kind ?? "locker"}`);
           break;
         }
         case "heartBeat":
@@ -1208,18 +1268,18 @@ export class Game {
             this.audio.playFreeze(true);
             this.rig.addTrauma(0.3); this.hitStop = 0.08;
             this.fx.glitch = Math.max(this.fx.glitch, 0.6);
-            this.hud.message("Los dientes lo aturden", 1.6, "good");
-          } else if (e.eaten === 0) this.hud.message("Muerdes el aire", 1.2, "warn");
+            this.tell("bite");
+          } else if (e.eaten === 0) this.tell("biteMiss");
           break;
         case "steamWarning": {
           const d = Math.hypot(e.x - sim.player.x, e.z - sim.player.z);
-          if (d < 18) this.audio.playSteamWarning(e.x, 1.2, e.z);
+          if (d < 18) this.audio.playAt("steamWarning", e.x, 1.2, e.z);
           break;
         }
         case "steamErupt": {
           const d = Math.hypot(e.x - sim.player.x, e.z - sim.player.z);
           if (d < 22) {
-            this.audio.playSteamBurst(e.x, 1.2, e.z);
+            this.audio.playAt("steamBurst", e.x, 1.2, e.z);
             for (let k = 0; k < 10; k++) {
               this.smoke.emit(
                 e.x + (Math.random() - 0.5) * 0.5, 0.8 + Math.random() * 0.7, e.z + (Math.random() - 0.5) * 0.5,
@@ -1230,7 +1290,7 @@ export class Game {
           }
           if (d < 7.5 && !sim.hidden) {
             this.rig.addTrauma(0.22);
-            this.hud.message("¡Fuga de vapor a presión!", 2.0, "warn");
+            this.tell("steam");
           }
           break;
         }
@@ -1238,28 +1298,29 @@ export class Game {
           this.audio.playSteamCough();
           this.rig.addTrauma(0.24);
           this.hud.flash("#ffd4b8", 0.22, 0.45);
-          this.hud.message("El vapor hirviendo te ahoga y empaña la vista", 1.8, "warn");
+          this.tell("steamHurt");
           break;
         case "zoneFlicker":
-          this.audio.playSteamWarning(e.x, 1.5, e.z);
+          this.audio.playAt("steamWarning", e.x, 1.5, e.z);
           this.fx.glitch = Math.max(this.fx.glitch, 0.35);
-          this.hud.message("Sobrecarga en el sector: las luces tiemblan...", 2.2, "warn");
+          this.tell("zoneFlicker");
           break;
         case "zoneBlackout":
-          this.audio.playBreakerTrip(e.x, 1.5, e.z);
+          this.audio.playAt("breaker", e.x, 1.5, e.z);
           this.rig.addTrauma(0.28);
           this.fx.glitch = Math.max(this.fx.glitch, 0.55);
           this.particles.burst(e.x, 1.35, e.z, 22, 2.4, 0.6, 0.06, 0xffb84a, 1.4);
-          this.hud.message("Apagón general de zona: busca el interruptor [E]", 3.4, "warn");
+          this.tell("zoneBlackout");
+          this.director?.impulse(0.2);
           break;
         case "mazeShift": {
           view.rebuildWalls(sim.maze, [e.closed, e.opened]);
           view.dots.sync(sim.dotGrid);
-          this.audio.playMazeShift(e.x, 1.2, e.z);
+          this.audio.playAt("mazeShift", e.x, 1.2, e.z);
           this.rig.addTrauma(0.18);
           this.fx.aberration = Math.max(this.fx.aberration, 0.55);
           this.fx.glitch = Math.max(this.fx.glitch, 0.38);
-          this.hud.message("El laberinto se ha retorcido a tus espaldas...", 2.8, "info");
+          this.tell("mazeShift");
           break;
         }
       }
@@ -1281,6 +1342,7 @@ export class Game {
     const g = sim.caughtBy!;
     this.director?.cancel();
     this.lightsMul = 1;
+    this.openT = -1; this.fx.blackout = 0;
     this.setPhase("dying");
     this.input.capture = false;
     this.hud.showHint(null);
@@ -1307,12 +1369,14 @@ export class Game {
       this.setPhase("gameover");
     } else {
       this.respawnView();
-      this.director?.reset(22);
+      this.director?.impulse(1);
+      this.director?.reset(20);
+      this.openEyes(true);
       this.input.clear();
       this.input.capture = true;
       this.setPhase("playing");
       this.input.requestLock();
-      this.hud.message(`Te quedan ${sim.lives} ${sim.lives === 1 ? "vida" : "vidas"}`, 2.4, "warn");
+      this.hud.message(sim.lives === 1 ? "Te queda una vida" : `Te quedan ${sim.lives} vidas`, 2.4, "warn");
       this.rig.pitch = 0;
     }
   }
@@ -1323,10 +1387,34 @@ export class Game {
     this.dyingGhost = -1;
   }
 
+  /** Entrar al laberinto o volver en si tras morir: se abren los ojos a oscuras y las lamparas se encienden una a una. */
+  private openEyes(woke: boolean): void {
+    const p = this.sim!.player, [fx, fz] = p.viewVec();
+    this.openT = 0; this.woke = woke;
+    this.fx.blackout = 1;
+    this.view!.ripple("rise", p.x, p.z);
+    if (!woke) this.audio.playAt("bang", p.x - fx * 2.6, 1.2, p.z - fz * 2.6); // la puerta, a tu espalda
+  }
+
+  private updateOpening(dt: number): void {
+    if (this.openT < 0) return;
+    const t0 = this.openT, t = (this.openT += dt);
+    if (this.woke && t0 < 0.4 && t >= 0.4) this.audio.playGasp();
+    this.fx.blackout = eyelids(t);
+    if (t >= EYES_OPEN) this.openT = -1;
+  }
+
   private beginOutro(): void {
     this.director?.cancel();
     this.lightsMul = 1;
     this.outroT = 0;
+    this.openT = -1;
+    const { player: p, maze } = this.sim!, [dx, dz] = maze.exitDir, end = maze.cellToWorld(maze.exit[0], maze.exit[1]);
+    this.view!.ripple("fall", p.x, p.z);
+    this.outro = {
+      x0: p.x, z0: p.z, x1: end.x - dx * STAIRS_AT, z1: end.z - dz * STAIRS_AT, yaw: Math.atan2(dx, dz),
+      awaited: this.settings.scares !== "off" && (this.run?.levelIndex ?? 0) > 0 && Math.random() < 0.35,
+    };
     this.input.capture = false;
     this.hud.setSonarVisible(false);
     this.audio.playLevelComplete();
@@ -1337,12 +1425,24 @@ export class Game {
 
   private updateOutro(dt: number): void {
     if (this.outroT < 0) return;
-    this.outroT += dt;
-    // la camara sigue avanzando un instante hacia la luz; luego fundido a blanco verdoso
-    const k = Math.min(1, this.outroT / 2.2);
-    this.fx.flashColor = [0.75, 1, 0.8];
-    this.fx.flash = Math.max(this.fx.flash, k * k * 0.9);
-    this.sim!.player.vx *= 0.9;
+    const t0 = this.outroT, t = (this.outroT += dt), p = this.sim!.player, o = this.outro, at = (s: number) => t0 < s && t >= s;
+    if (dt <= 0 || t > 3) return;
+    // te encaminas a la escalera mientras las lamparas se apagan a tu espalda, cada vez mas cerca; la puerta se cierra y negro
+    const e = 1 - (1 - Math.min(1, t / 2.4)) ** 2, x = o.x0 + (o.x1 - o.x0) * e, z = o.z0 + (o.z1 - o.z0) * e, turn = Math.min(1, dt * 4.5);
+    p.vx = (x - p.x) / dt; p.vz = (z - p.z) / dt; p.x = x; p.z = z;
+    p.yaw += Math.atan2(Math.sin(o.yaw - p.yaw), Math.cos(o.yaw - p.yaw)) * turn;
+    p.viewYaw = p.yaw;
+    this.rig.pitch += (-0.2 - this.rig.pitch) * turn;
+    if (at(0.35) || at(0.9) || at(1.5)) this.audio.playStep(false);
+    if (at(2)) this.audio.playAt("bang", x + Math.sin(o.yaw) * 2, 1.4, z + Math.cos(o.yaw) * 2);
+    if (!o.awaited) { this.fx.blackout = ramp(1.2, 2.2, t); return; }
+    // a veces falla tambien la linterna y, abajo, algo abre los ojos; parpadea y ya esta mas cerca
+    if (at(1.45)) { this.lightsMul = this.beamMul = 0; this.pitchDark = true; }
+    const near = t > 2.04, d = near ? 1.8 : 3.8, eye = this.rig.camera.position;
+    this.eyes.place(eye.x - Math.sin(o.yaw) * d, near ? 0.42 : 0.16, eye.z - Math.cos(o.yaw) * d, eye.x, eye.z, ((this.run?.levelIndex ?? 0) % 4) as FaceKind);
+    this.eyes.nearer(eye, 0.18 / d);
+    this.eyes.setAlpha(near ? ramp(2.1, 2.16, t) : ramp(1.6, 1.72, t) - ramp(1.95, 2.02, t));
+    this.fx.blackout = t < 2.45 ? 0 : 1;
   }
 
   /** Guarda la marca del descenso (libre o del dia) si mejora la anterior. */
@@ -1408,6 +1508,7 @@ export class Game {
       time: this.time, dt, playerX: eye.x, playerZ: eye.z,
       mouth: this.mouth.set(p.x - Math.sin(p.viewYaw) * 0.3, 0.5, p.z - Math.cos(p.viewYaw) * 0.3),
       lightsMul: this.lightsMul, powered: sim.powered, exitUnlocked: sim.exitUnlocked,
+      pitch: this.pitchDark, squeeze: idle ? 0 : this.director?.squeeze, progress: idle ? 0 : sim.dotsEaten / Math.max(1, sim.totalDots),
       zoneLit: idle ? sim.zoneLit.map(() => 5) : sim.zoneLit,
       zoneFlicker: sim.zoneFlicker,
       sectorOutage: sim.sectorOutage,
@@ -1415,13 +1516,19 @@ export class Game {
       ghosts: sim.ghosts.filter((g) => g.lethal).map((g) => ({ x: g.x, z: g.z })),
     });
 
+    const near = idle ? undefined : view.struck.find((f) => Math.hypot(f.x - p.x, f.z - p.z) < 15);
+    if (near) this.audio.playAt("lamp", near.x, 3, near.z);
+
     // fantasmas
     // cada fantasma tine de su color el pasillo por el que viene: se le ve llegar por el resplandor en la esquina
     const field = view.field;
     sim.ghosts.forEach((g, i) => {
       const gv = this.ghostViews[i];
       if (i === this.dyingGhost && this.phase === "dying") return;
-      gv.update(dt, this.time, g, idle ? eye.x : p.x, idle ? eye.z : p.z, frightLow);
+      // en el menu estorban: la camara pasearia a traves del que duerme en mitad del pasillo
+      gv.group.visible = !idle;
+      if (idle) return;
+      gv.update(dt, this.time, g, p.x, p.z, frightLow);
       const d = Math.hypot(g.x - p.x, g.z - p.z);
       if (g.silent && d > 4) return; // en silencio tampoco lo delata su luz
       field.add(g.x, g.z, gv.glowColor, gv.lightIntensity * GLOW_GAIN);
@@ -1433,7 +1540,7 @@ export class Game {
 
     // aparicion del director
     const fk = this.director?.fake;
-    if (fk) fk.view.update(dt, this.time, fk.g, p.x, p.z, false);
+    if (fk) fk.view.update(dt, this.time, fk.g, idle ? eye.x : p.x, idle ? eye.z : p.z, false);
 
     // zonas apagadas: menos luz ambiente, mas niebla
     const dTarget = this.phase === "playing" || this.phase === "dying" ? sim.darknessAt(p.x, p.z) : 0;
@@ -1443,7 +1550,7 @@ export class Game {
       // los ojos se acostumbran: sin linterna (o escondido) en unos segundos se distinguen siluetas; al encenderla se pierde
       const dark = this.phase === "playing" && (!p.lightOn || !!sim.hidden);
       this.adapt += ((dark ? 1 : 0) - this.adapt) * Math.min(1, dt * (dark ? 0.55 : 3));
-      const see = 1 + 4.2 * this.adapt;
+      const see = (1 + 4.2 * this.adapt) * (this.pitchDark ? 0.18 : 1);
       this.hemi.intensity = th.hemiIntensity * AMBIENT_KEEP * (1 - 0.82 * this.darkness) * see;
       this.ambient.intensity = th.ambientIntensity * AMBIENT_KEEP * (1 - 0.8 * this.darkness) * see;
       this.view?.setAmbient(this.hemi, this.ambient);
@@ -1531,7 +1638,7 @@ export class Game {
     this.rig.targetEyeH = sim.hidden ? sim.hideEyeHeight(sim.hidden.kind) : K.EYE_H;
     if (sim.hidden && sim.hideThreat > 0.5) this.rig.trauma = Math.max(this.rig.trauma, (sim.hideThreat - 0.5) * 0.3); // tiemblas
     if (this.phase === "playing" || this.phase === "paused" || this.phase === "levelclear") {
-      this.rig.update(dt, p, sim.maze, { exertion, tension: this.tension, frozen: false });
+      this.rig.update(dt, p, sim.maze, { exertion, tension: Math.max(this.tension, (this.director?.squeeze ?? 0) * 0.8), frozen: false });
     } else {
       this.rig.update(dt, p, sim.maze, { exertion: 0, tension: this.tension, frozen: false });
     }
@@ -1592,7 +1699,7 @@ export class Game {
     }
     this.headDist += (wallD - this.headDist) * Math.min(1, dt * 8);
     inten *= clamp(Math.pow(this.headDist / 3.2, 0.7), 0.45, 1);
-    if (this.phase === "menu") inten *= this.lightsMul;
+    inten *= this.phase === "menu" || this.phase === "briefing" ? this.lightsMul : this.beamMul;
     const lit = p.lightOn && this.phase !== "dying" ? inten : 0;
     head.intensity = lit;
     // el haz en el aire (polvo, neblina, vapor) y su rebote en lo que ilumina
@@ -1611,7 +1718,7 @@ export class Game {
     const p = sim.player;
     const fx = this.fx;
     fx.time = this.time;
-    const t = this.tension;
+    const t = this.tension, sq = this.phase === "playing" ? this.director?.squeeze ?? 0 : 0;
     const exTarget = p.exhausted ? 1 : clamp((0.28 - p.stamina / K.STAMINA_MAX) / 0.28, 0, 0.58) * (p.running ? 1 : 0.6);
     const exRate = exTarget > this.exhaustFx ? 4.5 : 2.2;
     this.exhaustFx += (exTarget - this.exhaustFx) * (dt > 0 ? Math.min(1, dt * exRate) : 1);
@@ -1620,10 +1727,10 @@ export class Game {
     const dd = this.scare.deathDark;
     const st = sim.steamExposure;
     fx.blur = clamp(ex * 0.88 + (sim.hidden ? sim.hideThreat * 0.22 : 0) + st * 0.28, 0, 1);
-    fx.vignette = clamp((22 - p.battery) / 22, 0, 1) * 0.5 + (p.invuln > 0 ? 0.25 : 0) + this.darkness * 0.22 + (sim.hidden ? 0.4 : 0) + st * 0.48 + ex * 0.52 + dd;
-    fx.desaturate = Math.max(t * 0.28 + ex * 0.34 + st * 0.45, dd);
+    fx.vignette = clamp((22 - p.battery) / 22, 0, 1) * 0.5 + (p.invuln > 0 ? 0.25 : 0) + this.darkness * 0.22 + (sim.hidden ? 0.4 : 0) + st * 0.48 + ex * 0.52 + sq * sq * 0.24 + dd;
+    fx.desaturate = Math.max(t * 0.28 + ex * 0.34 + st * 0.45 + sq * 0.14, dd);
     fx.brightness = this.settings.brightness;
-    fx.grain = 0.05 + t * 0.07 + st * 0.05 + ex * 0.04;
+    fx.grain = 0.05 + t * 0.07 + st * 0.05 + ex * 0.04 + sq * 0.035;
     if (this.phase !== "dying" && this.phase !== "levelclear") fx.glitch = Math.max(fx.glitch, t * 0.06);
     fx.aberration = Math.max(fx.aberration, t * 0.25 + st * 0.35 + ex * 0.28 + (this.time - this.lastWrapT < 0.25 ? 0.6 : 0));
   }
@@ -1668,7 +1775,7 @@ export class Game {
       heartWindow: sim.heartWindow,
       heartStress: sim.heartStress,
       heartFeedback: sim.heartFeedback,
-      crosshair: this.rig.mode === "fp" && !sim.hidden,
+      crosshair: this.rig.mode === "fp" && !sim.hidden && this.outroT < 0,
       sonar: p.sonarOpen,
       exitOpen: sim.exitUnlocked,
       exitDir: this.exitDirection(),
@@ -1679,6 +1786,7 @@ export class Game {
       fruitName: sim.fruit.active ? FRUIT_NAMES[this.level.fruit] : null,
       muted: this.settings.muted,
       interactHint: sim.interactHint,
+      touch: this.input.touchActive,
     };
     this.hud.update(s);
   }
@@ -1707,7 +1815,8 @@ export class Game {
       hiddenNearGhost: nearGhost,
       holding: sim.holdingBreath,
       dead: this.phase === "dying",
-      dread: (this.settings.scares === "full" ? 1 : this.settings.scares === "reduced" ? 0.6 : 0.35) * (this.run ? DIFFICULTIES[this.run.diff].ambientScares : 1),
+      dread: { full: 1, nofullscreen: 1, reduced: 0.6, off: 0.35 }[this.settings.scares] * (this.run ? DIFFICULTIES[this.run.diff].ambientScares : 1),
+      fear: this.director && this.phase === "playing" ? { phase: this.director.phase, squeeze: Math.max(this.director.squeeze, this.escape) } : undefined,
       ghosts: sim.ghosts.map((g) => {
         const dist = Math.hypot(g.x - p.x, g.z - p.z);
         const occluded = dist > 1.2 && !sim.maze.rayClear(p.x, p.z, g.x, g.z, 0.35);
@@ -1726,6 +1835,8 @@ export class Game {
     if (sim && (this.phase === "playing" || this.phase === "dying" || this.phase === "levelclear" || this.phase === "victory")) {
       this.audio.update(this.audioFrame(dt));
     }
+    // detras de un panel opaco no hay nada que dibujar, y en pausa basta con un cuadro de cada cuatro: la grafica descansa
+    if (this.phase === "gameover" || this.outroT > 3 || (this.phase === "paused" && ++this.pauseN % 4)) return;
     this.scare.updateFlash(dt);
     const size = this.renderer.getSize(new THREE.Vector2());
     this.particles.setScale(size.y * this.renderer.getPixelRatio(), this.rig.camera.fov);

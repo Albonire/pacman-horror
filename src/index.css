@@ -158,6 +158,33 @@ canvas {
   mix-blend-mode: multiply;
 }
 
+/* Fin de partida: quien te ha cogido sigue al fondo. Tarda en distinguirse, se acerca y, de vez en cuando, parpadea */
+.killer {
+  position: absolute;
+  inset: 0 -4% 0 36%;
+  pointer-events: none;
+  background-size: cover;
+  background-position: 50% 40%;
+  mask-image: radial-gradient(ellipse 56% 62% at 54% 46%, #000 12%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 56% 62% at 54% 46%, #000 12%, transparent 100%);
+  animation: killerIn 16s ease-out both, killerBlink 11s 5s infinite;
+}
+@keyframes killerIn { 0%, 6% { opacity: 0; transform: scale(1); } 100% { opacity: var(--killer, 0.42); transform: scale(1.14); } }
+@keyframes killerBlink { 0%, 60%, 61.6%, 64%, 65.4%, 100% { filter: brightness(1); } 60.4%, 61.2%, 64.4%, 65% { filter: brightness(0); } }
+@media (min-width: 921px) { .panel-aside { margin-left: clamp(0px, 5vw, 110px) !important; } }
+@media (max-width: 920px) { .killer { inset: 0; --killer: 0.36; } }
+/* de pie solo cabria el entrecejo: la cara entera, asomada por encima del titulo */
+@media (max-aspect-ratio: 3/4) {
+  .killer {
+    --killer: 0.5;
+    background-size: auto 46%;
+    background-repeat: no-repeat;
+    background-position: 50% 0;
+    mask-image: radial-gradient(ellipse 74% 25% at 50% 22%, #000 20%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 74% 25% at 50% 22%, #000 20%, transparent 100%);
+  }
+}
+
 /* Panel con halo de sombra pura: sin borde ni caja rectangular */
 .panel {
   position: relative;
@@ -756,6 +783,10 @@ kbd::before {
   filter: blur(3px);
 }
 
+.stats {
+  margin: 15px 0;
+  text-align: left;
+}
 .stat {
   display: flex;
   justify-content: space-between;
@@ -883,7 +914,10 @@ kbd::before {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  transition: opacity 0.25s;
 }
+/* llena y sin novedad: se retira despacio */
+.hud-bar-group[data-rest="1"] { opacity: 0.34; transition-duration: 1.8s; }
 .bar {
   position: relative;
   height: 9px;
@@ -1649,7 +1683,7 @@ kbd::before {
 .hud[data-touch-mode="1"] .hud-cam-label {
   display: none;
 }
-.hud[data-touch-mode="1"] .hud-key { display: none; }
+.hud[data-touch-mode="1"] :is(.hud-key, .by-key), .hud:not([data-touch-mode="1"]) .by-touch { display: none; }
 .hud[data-touch-mode="1"] .hud-bars {
   top: clamp(54px, 9vh, 72px);
   left: max(12px, env(safe-area-inset-left));
@@ -1751,6 +1785,10 @@ kbd::before {
     padding: 12px 18px;
   }
   .menu-hero .p, .menu-hero .menu-pac { display: none; }
+  /* el resumen, a dos columnas: que quepan a la vez el titulo y los botones */
+  .stats { display: grid; grid-template-columns: 1fr 1fr; column-gap: 34px; margin: 8px 0; }
+  .panel .h1 { font-size: 32px !important; }
+  .stat { padding: 4px 0; font-size: 13px; }
   /* poco alto: solo lo que cambia durante la partida, y los mensajes por debajo de la racha */
   [data-hud="level"], .hud-power .hud-label, .hud-mute { display: none; }
   .hud-nodes { margin-top: 0; font-size: 16px; }

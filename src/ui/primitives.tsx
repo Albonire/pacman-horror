@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 export function Btn({
   children, onClick, tone = "amber", size = "md", autoFocus, disabled, className = "", menu, "data-start": dataStart,
@@ -13,13 +13,15 @@ export function Btn({
   menu?: boolean;
   "data-start"?: string;
 }) {
-  const t = tone === "red" ? "btn-red" : tone === "green" ? "btn-green" : "";
+  const t = tone === "red" ? "btn-red" : tone === "green" ? "btn-green" : "", ref = useRef<HTMLButtonElement>(null);
+  // sin desplazar la pagina: en una pantalla baja se llevaria el titulo de la vista
+  useEffect(() => { if (autoFocus) ref.current?.focus({ preventScroll: true }); }, [autoFocus]);
   return (
     <button
+      ref={ref}
       type="button"
       className={`btn ${t} ${size === "lg" ? "btn-lg" : ""} ${menu ? "btn-menu" : ""} ${className}`}
       onClick={onClick}
-      autoFocus={autoFocus}
       disabled={disabled}
       data-start={dataStart}
     >

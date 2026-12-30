@@ -3,7 +3,7 @@
 // esconderse y susurros sinteticos procedurales por formantes).
 
 import type { AudioGhost } from "./types";
-import { ghostStep } from "./baked";
+import { ghostStep, playOr } from "./baked";
 import type { Synth } from "./synth";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -73,6 +73,114 @@ const WHISPER_PATTERNS: readonly (readonly SyllableSpec[])[] = [
   ],
 ];
 
+// ---- recetas: a volumen 1 y sin envio propio, para calcularlas una vez en segundo plano (ver `bakeVoices`). En vivo, una
+// frase son mas de cien nodos y una respiracion agotada casi sesenta, y tocan justo cuando te persiguen.
+
+/** Frase susurrada: silabas con su consonante fricativa, tres formantes y el aire que sigue al segundo. */
+function murmur(S: Synth, kind: number, pattern: readonly SyllableSpec[], dest: AudioNode): void {
+  // Timbre propio de cada entidad (0 Acechador grave, 1 Emboscadora espectral, 2 Resonador metalico, 3 Estatico quebrado)
+  const baseF0 = [92, 168, 126, 108][kind];
+  const formantScale = [0.92, 1.16, 1.04, 0.96][kind];
+  const vibRate = [14, 7.5, 24, 34][kind];
+
+  let t = S.now + 0.02;
+  for (const syl of pattern) {
+    if (syl.consBp) {
+      const cd = syl.consDur ?? 0.04;
+      S.noise({ kind: "white", t, dur: cd * 1.2, a: 0.004, vol: 0.34, bp: syl.consBp * formantScale, q: 3.8, dest });
+      t += cd * 0.75;
+    }
+    const [f1, f2, f3] = VOWELS[syl.v];
+    const f0 = baseF0 * syl.pitchMul * (0.97 + rnd() * 0.06);
+    const dur = syl.dur * (0.94 + rnd() * 0.12);
+    S.formantVoice({
+      t, dur, f0, f1: f0 * 0.88, vol: 0.46, a: dur * 0.25,
+      formants: [[f1 * formantScale, 5.5, 1.15], [f2 * formantScale, 7.0, 0.95], [f3 * formantScale, 8.5, 0.45]],
+      noiseMix: 0.68, dist: kind === 0 || kind === 3, vibRate, vibDepth: 42, dest, send: 0,
+    });
+    S.noise({ kind: "pink", t, dur, a: dur * 0.22, vol: 0.32, bp: f2 * formantScale, bp1: f1 * formantScale, q: 3.2, dest });
+    if (syl.sibilantTail) S.noise({ kind: "white", t: t + dur * 0.72, dur: 0.085, a: 0.01, vol: 0.26, hp: 3200, bp: 4600 * formantScale, q: 2.8, dest });
+    t += dur + 0.035 + rnd() * 0.03;
+  }
+}
+
+/** Jadeo de un fantasma: inspiracion aspera y exhalacion; de cerca se le oye ademas la garganta. */
+function pant(S: Synth, near: boolean, dest: AudioNode, pitch = 1): void {
+  S.noise({ kind: "pink", bp: 440 * pitch, bp1: 1180 * pitch, q: 2.1, dur: 0.65, a: 0.22, vol: 1, dest });
+  S.noise({ kind: "pink", bp: 960 * pitch, bp1: 340 * pitch, q: 2.4, dur: 0.72, a: 0.1, vol: 0.92, t: S.now + 0.6, dest });
+  if (near) S.formantVoice({
+    t: S.now + 0.58, f0: 86 * pitch, f1: 58 * pitch, dur: 0.68, vol: 0.55, a: 0.12,
+    formants: [[320 * pitch, 4.0, 1.2], [880 * pitch, 5.0, 0.8]], noiseMix: 0.45, vibRate: 19, vibDepth: 45, dest, send: 0,
+  });
+}
+
+/** Gruñido grave de un fantasma a unos pasos. */
+function growl(S: Synth, dest: AudioNode, pitch = 1): void {
+  S.formantVoice({
+    f0: 62 * pitch, f1: 42 * pitch, dur: 1.05, vol: 1, a: 0.14,
+    formants: [[260 * pitch, 3.5, 1.4], [760 * pitch, 4.5, 1.0]], dist: true, vibRate: 28, vibDepth: 70, noiseMix: 0.3, dest, send: 0,
+  });
+}
+
+/** Lo que duran la inspiracion y la espiracion de Pac-Man con esfuerzo `i`. */
+const lungs = (i: number, exhausted: boolean): [number, number] => [lerp(1.05, exhausted ? 0.16 : 0.2, i), lerp(1.6, exhausted ? 0.24 : 0.3, i)];
+const puffVol = (i: number, exhausted: boolean): number => lerp(0.045, 0.26, i) * (exhausted ? 1.48 : 1);
+
+/** Una respiracion entera de Pac-Man. */
+function puff(S: Synth, i: number, exhausted: boolean, dest: AudioNode): void {
+  const [inh, exh] = lungs(i, exhausted), vol = puffVol(i, exhausted), t = S.now, te = t + inh * 0.9;
+  // inhalacion: ruido rosa con paso banda ascendente + formante agudo + algo de voz
+  S.noise({ kind: "pink", t, dur: inh, a: inh * 0.55, vol, bp: 820, bp1: 1750, q: 1.1, dest, send: 0.08 });
+  S.noise({ kind: "pink", t, dur: inh, a: inh * 0.55, vol: vol * 0.35, bp: 2600, bp1: 3300, q: 3, dest });
+  if (i > 0.45) S.tone({ type: "sawtooth", t, f0: 150, f1: 205, dur: inh, a: inh * 0.5, vol: vol * 0.16, lp: 700, dest });
+  // exhalacion
+  S.noise({ kind: "pink", t: te, dur: exh, a: exh * 0.2, vol: vol * 1.15, bp: 1150, bp1: 520, q: 1.4, dest, send: 0.1 });
+  if (i > 0.3) S.tone({ type: "sawtooth", t: te, f0: 125, f1: 90, dur: exh, a: exh * 0.2, vol: vol * 0.28, lp: 520, dest });
+  if (!exhausted && i <= 0.78) return;
+  // Resonancia hueca dentro de la cavidad mandibular de Pac-Man + latido intracraneal ensordecedor
+  S.formantVoice({
+    t: te, dur: exh * 1.05, f0: 112, f1: 76, vol: vol * 0.55 * (exhausted ? 1 : (i - 0.78) / 0.22), a: exh * 0.18,
+    formants: [[380, 5.2, 1.35], [920, 6.0, 0.85], [2150, 7.5, 0.32]],
+    noiseMix: 0.55, vibRate: 14, vibDepth: 35, dest, send: 0.14,
+  });
+  if (!exhausted) return;
+  S.tone({ f0: 2150, f1: 1650, t, dur: inh * 0.9, a: inh * 0.4, vol: 0.015, dest });
+  // Latido doble pesado que retumba en los oidos mientras falta el aire
+  S.tone({ f0: 54, f1: 32, t, dur: 0.16, a: 0.008, vol: 0.34, lp: 150, dest });
+  S.tone({ f0: 46, f1: 28, t: t + 0.16, dur: 0.19, a: 0.01, vol: 0.26, lp: 135, dest });
+}
+
+/** La bocanada de quedarse sin aire: estertor cavernoso dentro de las fauces y golpe de sangre en los oidos. */
+function wheeze(S: Synth, dest: AudioNode): void {
+  const t = S.now;
+  S.noise({ kind: "pink", t, dur: 0.55, a: 0.25, vol: 0.38, bp: 700, bp1: 2000, q: 1.0, dest, send: 0.2 });
+  S.noise({ kind: "pink", t, dur: 0.55, a: 0.25, vol: 0.15, bp: 2800, bp1: 3600, q: 3, dest });
+  S.tone({ f0: 2300, f1: 1700, t, dur: 0.6, a: 0.25, vol: 0.024, dest });
+  S.formantVoice({
+    t, dur: 0.62, f0: 158, f1: 92, vol: 0.22, a: 0.12,
+    formants: [[390, 5.0, 1.4], [940, 5.8, 0.9], [2200, 7.0, 0.4]],
+    noiseMix: 0.5, vibRate: 18, vibDepth: 45, dest, send: 0.18,
+  });
+  S.tone({ f0: 56, f1: 26, t, dur: 0.35, a: 0.006, vol: 0.42, lp: 150, dest });
+}
+
+/** Esfuerzos con respiracion ya calculada. Por debajo respira tan despacio que en vivo no pesa. */
+const PUFFS = [0.5, 0.62, 0.74, 0.86, 0.97], SPENT = [0.85, 1];
+const puffKey = (i: number, exhausted: boolean): string => `puff${exhausted ? "X" : ""}${i}`;
+
+/** Encola el pre-renderizado de todas las voces. */
+export function bakeVoices(S: Synth): void {
+  for (const exhausted of [false, true]) for (const i of exhausted ? SPENT : PUFFS) {
+    const [inh, exh] = lungs(i, exhausted);
+    S.bake(puffKey(i, exhausted), inh + exh + 0.06, i < 0.7 ? 2 : 4, (s) => puff(s, i, exhausted, s.voice));
+  }
+  S.bake("wheeze", 0.7, 2, (s) => wheeze(s, s.voice));
+  for (const near of [false, true]) S.bake(near ? "pantNear" : "pant", 1.4, 3, (s) => pant(s, near, s.sfx));
+  S.bake("growl", 1.12, 3, (s) => growl(s, s.sfx));
+  // cada fantasma sabe tres de las seis frases; entre todos, las seis
+  for (let k = 0; k < 4; k++) S.bake(`murmur${k}`, 1.56, 3, (s, i) => murmur(s, k, WHISPER_PATTERNS[(i + k * 2) % WHISPER_PATTERNS.length], s.sfx));
+}
+
 /**
  * Respiracion de Pac-Man. Ritmo y fuerza dependen del esfuerzo, el miedo y el agotamiento:
  * respiracion lenta y hueca en calma, jadeo humedo y voceado al correr, y al agotarse por completo,
@@ -121,47 +229,16 @@ export class BreathEngine {
   }
 
   breath(S: Synth, i: number, exhausted: boolean): void {
-    const inh = lerp(1.05, exhausted ? 0.16 : 0.2, i);
-    const exh = lerp(1.6, exhausted ? 0.24 : 0.3, i);
-    const vol = lerp(0.045, 0.26, i) * (exhausted ? 1.48 : 1);
-    const t = S.now;
-    // inhalacion: ruido rosa con paso banda ascendente + formante agudo + algo de voz
-    S.noise({ kind: "pink", t, dur: inh, a: inh * 0.55, vol, bp: 820, bp1: 1750, q: 1.1, dest: S.voice, send: 0.08 });
-    S.noise({ kind: "pink", t, dur: inh, a: inh * 0.55, vol: vol * 0.35, bp: 2600, bp1: 3300, q: 3, dest: S.voice });
-    if (i > 0.45) S.tone({ type: "sawtooth", t, f0: 150, f1: 205, dur: inh, a: inh * 0.5, vol: vol * 0.16, lp: 700, dest: S.voice });
-    // exhalacion
-    const te = t + inh * 0.9;
-    S.noise({ kind: "pink", t: te, dur: exh, a: exh * 0.2, vol: vol * 1.15, bp: 1150, bp1: 520, q: 1.4, dest: S.voice, send: 0.1 });
-    if (i > 0.3) S.tone({ type: "sawtooth", t: te, f0: 125, f1: 90, dur: exh, a: exh * 0.2, vol: vol * 0.28, lp: 520, dest: S.voice });
-    if (exhausted || i > 0.78) {
-      // Resonancia hueca dentro de la cavidad mandibular de Pac-Man + latido intracraneal ensordecedor
-      const jawGain = exhausted ? 1.0 : (i - 0.78) / 0.22;
-      S.formantVoice({
-        t: te, dur: exh * 1.05, f0: 112, f1: 76, vol: vol * 0.55 * jawGain, a: exh * 0.18,
-        formants: [[380, 5.2, 1.35], [920, 6.0, 0.85], [2150, 7.5, 0.32]],
-        noiseMix: 0.55, vibRate: 14, vibDepth: 35, dest: S.voice, send: 0.14,
-      });
-      if (exhausted) {
-        S.tone({ f0: 2150, f1: 1650, t, dur: inh * 0.9, a: inh * 0.4, vol: 0.015, dest: S.voice });
-        // Latido doble pesado que retumba en los oidos mientras falta el aire
-        S.tone({ f0: 54, f1: 32, t, dur: 0.16, a: 0.008, vol: 0.34, lp: 150, dest: S.voice });
-        S.tone({ f0: 46, f1: 28, t: t + 0.16, dur: 0.19, a: 0.01, vol: 0.26, lp: 135, dest: S.voice });
-      }
-    }
+    if (!exhausted && i < 0.45) { puff(S, i, false, S.voice); return; }
+    // la calculada mas parecida, con su compas y su fuerza ajustados a los de ahora
+    const at = (exhausted ? SPENT : PUFFS).reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a));
+    const len = (v: number) => lungs(v, exhausted)[0] + lungs(v, exhausted)[1];
+    const vol = puffVol(i, exhausted) / puffVol(at, exhausted), rate = (len(at) / len(i)) * (0.96 + rnd() * 0.08);
+    playOr(S, puffKey(at, exhausted), vol, S.voice, () => puff(S, at, exhausted, S.voice), rate, 0.1);
   }
 
   gasp(S: Synth): void {
-    const t = S.now;
-    S.noise({ kind: "pink", t, dur: 0.55, a: 0.25, vol: 0.38, bp: 700, bp1: 2000, q: 1.0, dest: S.voice, send: 0.2 });
-    S.noise({ kind: "pink", t, dur: 0.55, a: 0.25, vol: 0.15, bp: 2800, bp1: 3600, q: 3, dest: S.voice });
-    S.tone({ f0: 2300, f1: 1700, t, dur: 0.6, a: 0.25, vol: 0.024, dest: S.voice });
-    // Estertor cavernoso dentro de las fauces y golpe de sangre en los oidos
-    S.formantVoice({
-      t, dur: 0.62, f0: 158, f1: 92, vol: 0.22, a: 0.12,
-      formants: [[390, 5.0, 1.4], [940, 5.8, 0.9], [2200, 7.0, 0.4]],
-      noiseMix: 0.5, vibRate: 18, vibDepth: 45, dest: S.voice, send: 0.18,
-    });
-    S.tone({ f0: 56, f1: 26, t, dur: 0.35, a: 0.006, vol: 0.42, lp: 150, dest: S.voice });
+    playOr(S, "wheeze", 1, S.voice, () => wheeze(S, S.voice), 0.96 + rnd() * 0.08, 0.15);
     this.timer = Math.max(this.timer, 0.75);
   }
 
@@ -191,7 +268,6 @@ export class GhostVoice {
   private breathT = 1.4;
   private growlT = 0.8;
   private whisperT = 3.5 + rnd() * 3.0;
-  private lastPhrase = -1;
 
   constructor(private S: Synth, readonly kind: number) {
     const ctx = S.ctx;
@@ -264,19 +340,8 @@ export class GhostVoice {
       this.breathT -= dt * (inspecting ? 1.65 : 1 + prox * 0.4);
       if (this.breathT <= 0) {
         this.breathT = lerp(2.8, 1.15, prox) * (0.88 + rnd() * 0.25);
-        const pitchShift = 1 + (this.kind - 1.5) * 0.12;
-        const bVol = vol * (inspecting ? 0.42 : 0.28);
-        // Inhalacion aspera + exhalacion gutural espacializada
-        S.noise({ kind: "pink", bp: 440 * pitchShift, bp1: 1180 * pitchShift, q: 2.1, dur: 0.65, a: 0.22, vol: bVol, dest });
-        S.noise({ kind: "pink", bp: 960 * pitchShift, bp1: 340 * pitchShift, q: 2.4, dur: 0.72, a: 0.1, vol: bVol * 0.92, t: S.now + 0.6, dest });
-        if (prox > 0.35 || inspecting) {
-          S.formantVoice({
-            t: S.now + 0.58, f0: 86 * pitchShift, f1: 58 * pitchShift, dur: 0.68,
-            vol: bVol * 0.55, a: 0.12,
-            formants: [[320 * pitchShift, 4.0, 1.2], [880 * pitchShift, 5.0, 0.8]],
-            noiseMix: 0.45, vibRate: 19, vibDepth: 45, dest, send: 0,
-          });
-        }
+        const near = prox > 0.35 || inspecting, pitch = 1 + (this.kind - 1.5) * 0.12;
+        playOr(S, near ? "pantNear" : "pant", vol * (inspecting ? 0.42 : 0.28), dest, () => pant(S, near, dest, pitch), pitch * (0.97 + rnd() * 0.06));
       }
     }
 
@@ -285,12 +350,8 @@ export class GhostVoice {
       this.growlT -= dt;
       if (this.growlT <= 0) {
         this.growlT = 2.2 + rnd() * 1.5;
-        S.formantVoice({
-          t: S.now, f0: 62 + this.kind * 6, f1: 42 + this.kind * 4, dur: 1.05,
-          vol: 0.34 * vol, a: 0.14,
-          formants: [[260, 3.5, 1.4], [760, 4.5, 1.0]],
-          dist: true, vibRate: 28, vibDepth: 70, noiseMix: 0.3, dest, send: 0,
-        });
+        const pitch = 1 + this.kind * 0.09;
+        playOr(S, "growl", 0.34 * vol, dest, () => growl(S, dest, pitch), pitch * (0.97 + rnd() * 0.06));
       }
     }
 
@@ -306,65 +367,10 @@ export class GhostVoice {
     }
   }
 
-  /**
-   * Sintetiza una frase susurrada articulada por silabas formanticas y consonantes fricativas
-   * a traves del nodo 3D del fantasma, sin mostrar ningun texto en pantalla.
-   */
+  /** Una frase susurrada por la boca del fantasma, sin ningun texto en pantalla. */
   whisperPhrase(vol: number, dest: AudioNode = this.occFilter): void {
-    const S = this.S;
-    let idx = Math.floor(rnd() * WHISPER_PATTERNS.length);
-    if (idx === this.lastPhrase) idx = (idx + 1) % WHISPER_PATTERNS.length;
-    this.lastPhrase = idx;
-    const pattern = WHISPER_PATTERNS[idx];
-
-    // Timbre propio de cada entidad (0 Acechador grave, 1 Emboscadora espectral, 2 Resonador metalico, 3 Estatico quebrado)
-    const baseF0 = [92, 168, 126, 108][this.kind % 4];
-    const formantScale = [0.92, 1.16, 1.04, 0.96][this.kind % 4];
-    const vibRate = [14, 7.5, 24, 34][this.kind % 4];
-
-    let t = S.now + 0.02;
-    for (let i = 0; i < pattern.length; i++) {
-      const syl = pattern[i];
-      if (syl.consBp) {
-        const cd = syl.consDur ?? 0.04;
-        S.noise({
-          kind: "white", t, dur: cd * 1.2, a: 0.004,
-          vol: vol * 0.34, bp: syl.consBp * formantScale, q: 3.8, dest, send: 0,
-        });
-        t += cd * 0.75;
-      }
-
-      const [f1, f2, f3] = VOWELS[syl.v];
-      const f0 = baseF0 * syl.pitchMul * (0.97 + rnd() * 0.06);
-      const dur = syl.dur * (0.94 + rnd() * 0.12);
-
-      // Nucleo vocalico susurrado con formantes articulados y aliento espectral
-      S.formantVoice({
-        t, dur, f0, f1: f0 * 0.88, vol: vol * 0.46, a: dur * 0.25,
-        formants: [
-          [f1 * formantScale, 5.5, 1.15],
-          [f2 * formantScale, 7.0, 0.95],
-          [f3 * formantScale, 8.5, 0.45],
-        ],
-        noiseMix: 0.68, dist: this.kind === 0 || this.kind === 3,
-        vibRate, vibDepth: 42, dest, send: 0,
-      });
-
-      // Capa de aspiracion susurrada que sigue el segundo formante
-      S.noise({
-        kind: "pink", t, dur, a: dur * 0.22,
-        vol: vol * 0.32, bp: f2 * formantScale, bp1: f1 * formantScale, q: 3.2, dest, send: 0,
-      });
-
-      if (syl.sibilantTail) {
-        S.noise({
-          kind: "white", t: t + dur * 0.72, dur: 0.085, a: 0.01,
-          vol: vol * 0.26, hp: 3200, bp: 4600 * formantScale, q: 2.8, dest, send: 0,
-        });
-      }
-
-      t += dur + 0.035 + rnd() * 0.03;
-    }
+    const k = this.kind % 4;
+    playOr(this.S, `murmur${k}`, vol, dest, () => murmur(this.S, k, WHISPER_PATTERNS[Math.floor(rnd() * WHISPER_PATTERNS.length)], dest), 0.94 + rnd() * 0.12);
   }
 
   dispose(): void {

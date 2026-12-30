@@ -8,7 +8,8 @@ import type { ThemeTextures, ThemeVisual } from "../gfx/themes";
 import { mulberry32 } from "../sim/rng";
 import type { Simulation } from "../sim/simulation";
 import { disposeObject, emberMaterial, haloMaterial, surfaceMaterial, sharedUniforms, type LiteLook } from "./materials";
-import { applyLightField, LF_FOG_GLSL, LF_GLSL, lfUniforms, LightField, type FieldOptions } from "./lightField";
+import { applyLightField, LightField, type FieldOptions } from "./lightField";
+import { Mouths } from "./mouthView";
 import { DotField } from "./dots";
 import { FruitView } from "./fruitView";
 import { fixtureModel } from "./fixtureModel";
@@ -17,8 +18,9 @@ import { elbows, Sculpt } from "./sculpt";
 import { InteractViews } from "./interactViews";
 import { buildDecals, DECALS } from "./decals";
 import { buildProps, type PropLamp, type PropsResult } from "./propsBuilder";
-import { buildWallGeometry, WALL_CELLS, wallPhase } from "./wallGeometry";
+import { buildWallGeometry } from "./wallGeometry";
 import { makeExitDoor, type ExitView } from "./exitView";
+import { WritingView } from "./writingView";
 import type { Quality } from "./settings";
 
 interface FixtureState {
@@ -36,7 +38,17 @@ interface FixtureState {
   edge: boolean;
   /** Zona mas cercana para apagones generales de sector (con radio ampliado). */
   sectorZone: number;
+  /** Nodos comidos (0..1) a partir de los que empieza a fallar; mas de 1 = aguanta hasta el final. */
+  wear: number;
+  /** Segundos que tarda en llegarle la ola en curso (ver `ripple`). */
+  wave: number;
 }
+
+/**
+ * Olas que recorren las luminarias. `exit`: caen desde donde estas y vuelven a medio gas (se abre la salida). `rise`: estan
+ * apagadas y se encienden una a una, alejandose de ti (entrar, reaparecer). `fall`: se apagan viniendo hacia ti (irse).
+ */
+export type Ripple = "exit" | "rise" | "fall";
 
 export interface PelletView {
   group: THREE.Group;
@@ -70,7 +82,24 @@ export interface LevelViewUpdate {
   steamVents?: readonly { state: "idle" | "warning" | "erupting" }[];
   /** Fantasmas peligrosos: apagan y hacen parpadear las luminarias cercanas. */
   ghosts: readonly { x: number; z: number }[];
+  /** Oscuridad cerrada: no quedan ni las luces de emergencia. */
+  pitch?: boolean;
+  /** 0..1: lo que aprieta el ambiente (ver pacing.ts). Todo baja un punto y alguna lampara titubea. */
+  squeeze?: number;
+  /** 0..1 de nodos comidos: el nivel se va viniendo abajo. */
+  progress?: number;
 }
+
+/** Segundos a oscuras tras abrirse la salida, y a cuanto vuelven las luces. */
+const EXIT_DARK = 1.5, AFTER_EXIT = 0.66;
+/** Cuando le llega la ola a una luminaria que esta a `d` metros. */
+const ARRIVES: Record<Ripple, (d: number) => number> = { exit: (d) => 0.5 + d / 13, rise: (d) => 0.6 + d / 7, fall: (d) => Math.max(0, 1.5 - d / 14) };
+/** Lo que da una luminaria `s` segundos despues de que le llegue la ola (`spark`: chisporroteo). */
+const RIPPLES: Record<Ripple, (s: number, spark: number) => number> = {
+  exit: (s, spark) => (s < 0 ? 1 / AFTER_EXIT : s < EXIT_DARK ? 0 : s < EXIT_DARK + 0.6 ? spark : 1),
+  rise: (s, spark) => (s < 0 ? 0 : s < 0.45 ? spark : 1),
+  fall: (s, spark) => (s < 0 ? 1 : s < 0.12 ? spark : 0),
+};
 
 /** Luz en el suelo bajo una luminaria por unidad de `fixtureIntensity` del tema. */
 const FIXTURE_GAIN = 0.12;
@@ -88,14 +117,21 @@ export class LevelView {
   /** Mapa de luz del nivel: lo alimentan luminarias, pellets, puerta y objetos; el Game anade fantasmas y linterna. */
   readonly field: LightField;
   readonly fixtures: FixtureState[] = [];
+  /** Cuanto da cada luminaria (1 = lo suyo, 0 = apagada): la mano del director de sustos. */
+  readonly lampCut: Float32Array;
+  /** Luminarias a las que les ha llegado la ola en este cuadro (para que se oigan). */
+  readonly struck: FixtureState[] = [];
+  private wave: { kind: Ripple; t: number; end: number } | null = null;
   private interact: InteractViews;
 
   readonly dots: DotField;
   readonly fruit: FruitView;
+  /** Pintadas que aparecen y desaparecen (director de sustos). */
+  readonly writing: WritingView;
   private fixtureMesh: THREE.InstancedMesh | null = null;
   private fixtureCol = new THREE.Color();
-  private curtains: THREE.Mesh[] = [];
-  private noGlow: THREE.Texture | null = null;
+  private readonly mouths: Mouths;
+  private readonly stairs: THREE.Mesh;
   private readonly wallGlow = { value: 1.2 };
   private readonly tunnelAmbient = new THREE.Color(0, 0, 0);
   private tmpM = new THREE.Matrix4();
@@ -114,6 +150,7 @@ export class LevelView {
   private waterMat: THREE.MeshStandardMaterial | null = null;
   private waterNormal: THREE.Texture | null = null;
   private screens: readonly THREE.MeshBasicMaterial[] = [];
+  private neons: THREE.MeshBasicMaterial[] = [];
   private glands: THREE.Mesh[] = [];
   private exitSeen = false;
   private exitCell: readonly [number, number];
@@ -187,59 +224,22 @@ export class LevelView {
     this.interact = new InteractViews(sim, kit);
     this.group.add(this.interact.group);
     const valves = this.buildSteamValves(sim, kit);
-    this.decals = buildDecals(sim, DECALS[theme.id] ?? [], quality === "low" ? 0.6 : 1, [...props.group.children, ...this.interact.group.children, ...valves]);
-    this.group.add(this.decals);
+    const marks = DECALS[theme.id] ?? [], decals = buildDecals(sim, marks, quality === "low" ? 0.6 : 1, [...props.group.children, ...this.interact.group.children, ...valves]);
+    this.decals = decals.group;
+    this.writing = new WritingView(sim, marks.find((d) => d.kind === "scribble"), decals);
+    this.group.add(this.decals, this.writing.group);
+    this.neons = (this.decals.children as THREE.Mesh[]).filter((m) => m.name.startsWith("neon")).map((m) => m.material as THREE.MeshBasicMaterial);
 
-    // ---- fondo del tunel: un pasillo que sigue y se apaga. No hay geometria: el shader traza el rayo dentro de la caja ----
-    const dark = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
-    dark.needsUpdate = true;
-    this.noGlow = dark;
-    const curtainMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uWallGlow: { value: tex.wall.emissive ?? dark }, uFloorGlow: { value: tex.floor.emissive ?? dark },
-        uGlow: { value: wallMat.emissive }, uGlowK: this.wallGlow, uFloorOff: { value: new THREE.Vector2(rep[0] / 2, rep[1] / 2) },
-        uAmb: { value: this.tunnelAmbient }, fogColor: { value: new THREE.Color() }, fogDensity: { value: 0 },
-        uVoid: { value: new THREE.Color(theme.voidColor) }, uLift: { value: theme.lift || 1 },
-        uWall: { value: tex.wall.map }, uFloor: { value: tex.floor.map }, uCeil: { value: tex.ceiling.map },
-        uMid: { value: maze.cellToWorld(0, maze.tunnelRow).z }, uFloorScale: { value: 1 / (CELL * fr) }, ...lfUniforms,
-        uPhase: { value: new THREE.Vector2(...[1, -1].map((nz) => wallPhase(0, nz, 0, maze.cellToWorld(0, maze.tunnelRow).z - nz * CELL))) },
-      },
-      vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-      fragmentShader: `
-        #define LF_STEPS 4
-        uniform vec3 uVoid, uGlow, uAmb, fogColor; uniform float fogDensity; uniform vec2 uFloorOff, uPhase; uniform float uLift, uMid, uFloorScale, uGlowK;
-        uniform sampler2D uWall, uFloor, uCeil, uWallGlow, uFloorGlow; varying vec3 vW;
-        ${LF_GLSL}
-        ${LF_FOG_GLSL}
-        void main(){
-          vec3 ray = normalize(vW - cameraPosition);
-          // distancia desde la boca hasta la pared, el suelo o el techo del tramo inventado
-          float tz = ((ray.z > 0.0 ? ${(CELL / 2).toFixed(2)} : -${(CELL / 2).toFixed(2)}) - (vW.z - uMid)) / (abs(ray.z) < 1e-4 ? 1e-4 : ray.z);
-          float ty = ((ray.y > 0.0 ? ${WALL_H.toFixed(2)} : 0.0) - vW.y) / (abs(ray.y) < 1e-4 ? 1e-4 : ray.y);
-          float t = min(abs(tz), abs(ty));
-          vec3 p = vW + ray * t, nor, alb, glow = vec3(0.0);
-          if (abs(tz) < abs(ty)) { nor = vec3(0.0, 0.0, -sign(ray.z)); vec2 q = vec2(p.x * nor.z / ${(CELL * WALL_CELLS).toFixed(2)} + (nor.z > 0.0 ? uPhase.x : uPhase.y), p.y / ${WALL_H.toFixed(2)}); alb = texture2D(uWall, q).rgb; glow = texture2D(uWallGlow, q).rgb * uGlow * uGlowK; }
-          else if (ray.y > 0.0) { nor = vec3(0.0, -1.0, 0.0); alb = texture2D(uCeil, p.xz * uFloorScale + uFloorOff).rgb; }
-          else { nor = vec3(0.0, 1.0, 0.0); vec2 q = vec2(p.x, -p.z) * uFloorScale + uFloorOff; alb = texture2D(uFloor, q).rgb; glow = texture2D(uFloorGlow, q).rgb * 1.2; }
-          vec3 toL = uBeamPos - p; float d = length(toL); toL /= d;
-          vec3 lit = uBeamCol * beamProfile(dot(-toL, uBeamDir), uBeamCos) * max(0.0, dot(nor, toL)) * pow(max(d, 0.6), -1.4) * 0.318;
-          // la luz de la sala entra por la boca y el haz rebota un poco en todo
-          lit += lfAt(vW.xz - vec2(sign(ray.x) * ${(CELL * 0.75).toFixed(2)}, 0.0)).rgb * uLfGain.x * 0.4 + uBeamCol * 0.006 + uAmb;
-          vec3 c = uVoid * 0.5 + (alb * uLift * lit + glow) * exp(-t * 0.3);
-          gl_FragColor = vec4(lfFogged(c, vW, length(vW - cameraPosition), fogColor, fogDensity), 1.0);
-        }`,
-      fog: true,
-    });
-    for (const side of [-1, 1]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(CELL, WALL_H), curtainMat);
-      m.position.set(side * maze.tunnelLimit, WALL_H / 2, maze.cellToWorld(0, maze.tunnelRow).z);
-      m.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-      this.group.add(m);
-      this.curtains.push(m);
-    }
+    // ---- bocas: el tunel, que sigue a los dos lados, y la escalera de la salida ----
+    this.mouths = new Mouths({ theme, tex, floorOff: new THREE.Vector2(rep[0] / 2, rep[1] / 2), wallGlow: wallMat.emissive, wallGlowK: this.wallGlow, ambient: this.tunnelAmbient });
+    for (const side of [-1, 1]) this.group.add(this.mouths.make(side * maze.tunnelLimit, maze.cellToWorld(0, maze.tunnelRow).z, side, 0));
+    const [ex, ey] = maze.exit, [ox, oz] = maze.exitDir, end = maze.cellToWorld(ex, ey), back = CELL / 2 - 0.02;
+    this.stairs = this.mouths.make(end.x - ox * back, end.z - oz * back, -ox, -oz, true);
+    this.group.add(this.stairs);
 
     // ---- luminarias ----
     this.buildFixtures(sim, theme, kit);
+    this.lampCut = new Float32Array(this.fixtures.length).fill(1);
 
     // ---- nodos ----
     this.dots = new DotField(maze, sim.dotGrid);
@@ -286,7 +286,7 @@ export class LevelView {
       const w = maze.cellToWorld(x, ty);
       spots.push({ x: w.x, z: w.z, alongX: true });
     }
-    const model = fixtureModel(theme.fixtureStyle, kit);
+    const model = fixtureModel(theme.fixtureStyle, kit), door = maze.cellToWorld(maze.exit[0], maze.exit[1]);
     const glow = new THREE.InstancedMesh(model.glow, model.glowMat, spots.length);
     const frame = new THREE.InstancedMesh(model.frame, model.frameMat, spots.length);
     const q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), tilt = new THREE.Matrix4(), arm = new THREE.Matrix4();
@@ -301,7 +301,9 @@ export class LevelView {
         if (d <= z.r + 0.5 && zone < 0) { zone = zi; edge = d > z.r - 0.9; }
         if (d <= z.r * 1.85 + 0.5 && sectorZone < 0) { sectorZone = zi; }
       });
-      this.fixtures.push({ x: sp.x, z: sp.z, dead, broken, phase: rng() * 6.28, speed: 5 + rng() * 9, level: 1, color: col, baseColor: col.clone(), zone, edge, sectorZone });
+      // una de cada tres no llega entera al final; las de la salida, si
+      const life = hash2(i, 7, sim.level.seed & 1023), wear = life < 0.34 && Math.hypot(sp.x - door.x, sp.z - door.z) > CELL * 3.5 ? 0.4 + (life / 0.34) * 0.58 : 9;
+      this.fixtures.push({ x: sp.x, z: sp.z, dead, broken, phase: rng() * 6.28, speed: 5 + rng() * 9, level: 1, color: col, baseColor: col.clone(), zone, edge, sectorZone, wear, wave: 0 });
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), sp.alongX ? 0 : Math.PI / 2);
       this.tmpM.compose(new THREE.Vector3(sp.x, WALL_H - 0.002, sp.z), q, one);
       // una de cada dos muertas se ha soltado de un lado y cuelga
@@ -382,6 +384,7 @@ export class LevelView {
     // lo que colgaba de un muro que ya no esta (o quedo dentro de uno nuevo) desaparece con el
     const cells = new Set(changed.map(([x, y]) => y * maze.W + x));
     const inChanged = (x: number, z: number) => { const [cx, cy] = maze.worldToCell(x, z); return cells.has(cy * maze.W + cx); };
+    this.writing.hide();
     this.lamps = this.lamps.filter((l) => !inChanged(l.x, l.z));
     for (const h of this.hung) if (h.obj.visible && h.cells.some(([x, y]) => cells.has(y * maze.W + x))) {
       h.obj.visible = false;
@@ -407,17 +410,36 @@ export class LevelView {
     if (p) p.eaten = true;
   }
 
+  /** Lanza una ola de luces desde (x, z). */
+  ripple(kind: Ripple, x: number, z: number): void {
+    let last = 0;
+    for (const f of this.fixtures) { f.wave = ARRIVES[kind](Math.hypot(f.x - x, f.z - z)); last = Math.max(last, f.wave); }
+    // la que se apaga se queda asi; las otras dos acaban y dejan todo como estaba
+    this.wave = { kind, t: 0, end: kind === "fall" ? Infinity : last + EXIT_DARK + 1 };
+  }
+
   update(u: LevelViewUpdate): void {
     sharedUniforms.uTime.value = u.time;
     const t = u.time;
     const field = this.field;
     field.begin();
-    if (u.exitUnlocked && !this.exitSeen) { this.exitSeen = true; field.refresh([this.exitCell]); }
+    this.struck.length = 0;
+    if (u.exitUnlocked && !this.exitSeen) {
+      this.exitSeen = true;
+      field.refresh([this.exitCell]);
+      this.ripple("exit", u.playerX, u.playerZ);
+    }
+    if (this.wave && this.wave.t > this.wave.end) this.wave = null;
+    const { wave } = this, wave0 = wave?.t ?? 0, squeeze = u.squeeze ?? 0, progress = u.progress ?? 0, spark = (i: number) => (hash2(Math.floor(t * 24), i, 27) > 0.5 ? 1 : 0.1);
+    if (wave) wave.t += u.dt;
+    // lo que va enchufado se apaga con las lamparas
+    const mains = wave && wave.kind !== "exit" ? RIPPLES[wave.kind](wave.t - ARRIVES[wave.kind](4), spark(99)) : 1;
+    const power = u.pitch ? 0 : u.lightsMul * mains;
     this.interact.update(u.time, u.dt, u.zoneLit, field);
     this.dots.update(u.dt, u.mouth.x, u.mouth.y, u.mouth.z);
     for (const l of this.lamps) {
       const flick = l.screen >= 0 ? 0.45 + 0.55 * this.screens[l.screen].color.r : 1;
-      field.add(l.x, l.z, l.color, l.level * flick * (0.35 + 0.65 * u.lightsMul));
+      field.add(l.x, l.z, l.color, l.level * flick * (0.35 * (u.pitch ? 0 : 1) + 0.65 * power));
     }
 
     if (u.steamVents) {
@@ -448,6 +470,9 @@ export class LevelView {
         const fl = Math.sin(t * f.speed + f.phase) + Math.sin(t * f.speed * 2.7 + f.phase * 1.7);
         lv = fl > 1.3 ? 0.04 : fl > 0.9 ? 0.45 : 0.85 + 0.15 * Math.sin(t * 40 + f.phase);
         if (hash2(Math.floor(t * 20), i, 5) < 0.04) lv *= 0.2;
+      } else if (progress > f.wear) {
+        // gastada: tira a media luz y cada pocos segundos se queda sin aliento
+        lv = hash2(Math.floor(t * 3.1 + f.phase), i, 21) < 0.13 ? 0.07 : 0.6 + 0.06 * Math.sin(t * 100 + f.phase);
       } else {
         lv = 0.94 + 0.06 * Math.sin(t * 100 + f.phase);
       }
@@ -477,8 +502,17 @@ export class LevelView {
         const gd = Math.hypot(g.x - f.x, g.z - f.z);
         if (gd < 8 && hash2(Math.floor(t * 14), i, 11) < ((8 - gd) / 8) * 0.6) lv *= 0.06;
       }
-      lv *= u.lightsMul;
-      if (u.lightsMul < 0.25 && !f.dead) {
+      if (this.exitSeen) lv *= AFTER_EXIT;
+      if (wave) {
+        if (wave.t >= f.wave && wave0 < f.wave && !f.dead) this.struck.push(f);
+        lv *= RIPPLES[wave.kind](wave.t - f.wave, spark(i));
+      }
+      if (squeeze > 0.02) {
+        lv *= 1 - 0.18 * squeeze;
+        if ((i & 3) === 1 && hash2(Math.floor(t * 9), i, 23) < 0.12 * squeeze) lv *= 0.25;
+      }
+      lv *= u.lightsMul * this.lampCut[i];
+      if (u.lightsMul < 0.25 && !f.dead && !u.pitch) {
         // apagon: tenue luz de emergencia de evacuacion
         f.color.setHex(0xa62014);
         lv = Math.max(lv, 0.06 + 0.08 * (0.5 + 0.5 * Math.sin(t * 3.2 + f.phase)));
@@ -522,16 +556,19 @@ export class LevelView {
       this.wallMat.emissive.setHex(th.pulse.color);
       this.wallMat.emissiveIntensity = 0.25 + th.pulse.amount * (0.35 * k + 0.9 * beat);
     } else if (th.id === "arcade") {
-      this.wallMat.emissiveIntensity = 1.25 + 0.2 * Math.sin(t * 7) + (hash2(Math.floor(t * 12), 3, 9) > 0.96 ? -0.6 : 0);
+      this.wallMat.emissiveIntensity = (1.25 + 0.2 * Math.sin(t * 7) + (hash2(Math.floor(t * 12), 3, 9) > 0.96 ? -0.6 : 0)) * (0.06 + 0.94 * power);
     }
     this.wallGlow.value = this.wallMat.emissiveIntensity;
     for (let i = 0; i < this.screens.length; i++) {
-      this.screens[i].color.setScalar(0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * 17 + i * 2.3)) * (hash2(Math.floor(t * 15), i, 7) > 0.1 ? 1 : 0.3));
+      this.screens[i].color.setScalar((0.04 + 0.96 * power) * (0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * 17 + i * 2.3)) * (hash2(Math.floor(t * 15), i, 7) > 0.1 ? 1 : 0.3)));
     }
+    for (const m of this.neons) m.color.setScalar(0.04 + 0.96 * power);
     for (let i = 0; i < this.glands.length; i++) this.glands[i].scale.setScalar(1 + 0.18 * Math.sin(t * 2.1 + i));
     if (this.waterNormal) this.waterNormal.offset.set(t * 0.012, t * 0.007);
 
     this.exit.update(u.dt, u.exitUnlocked, t);
+    this.stairs.visible = this.exit.open > 0.01;
+    if (wave?.kind === "fall") this.exit.glow.level *= mains;
     field.add(this.exit.glow.x, this.exit.glow.z, this.exit.glow.color, this.exit.glow.level);
   }
 
@@ -544,7 +581,7 @@ export class LevelView {
 
   dispose(): void {
     disposeObject(this.group);
-    this.noGlow?.dispose();
+    this.mouths.dispose();
     this.group.clear();
     this.waterNormal?.dispose();
     this.field.dispose();

@@ -73,6 +73,10 @@ export interface PelletState {
 
 const STARTLE_DIST = 3.6;
 const STARTLE_DELAY = 0.9;
+/** Se queda mirando si llevaba este rato sin verlo y no lo tiene ya encima; y nunca dos fantasmas seguidos. */
+const STARE_AFTER = 7, STARE_MIN = 3.2, STARE_GAP = 6;
+/** Segundos de mas que recuerdan de donde vino el estruendo de la salida. */
+const ALARM_MEMORY = 7;
 const GAZE_COS = Math.cos((38 * Math.PI) / 180);
 const FRUIT_LIFETIME = 14;
 /** Radio (u) dentro del cual un fantasma en persecucion abandona la rejilla y se abalanza en linea recta. */
@@ -223,6 +227,10 @@ export class Simulation {
   /** Segundos hasta poder volver a morder. */
   biteCd = 0;
   exitUnlocked = false;
+  /** Quien lleva el ritmo de los sustos pide que, de momento, no haya apagones nuevos ni se mueva el laberinto. */
+  envHold = false;
+  /** Hasta este instante ningun otro fantasma se queda mirando. */
+  private nextStare = 0;
   private sensedT = 0;
 
   // fases
@@ -650,7 +658,10 @@ export class Simulation {
         }
       } else if (g.mode === "scatter" || g.mode === "chase") {
         noticePlayer(g, ctx, dt);
+        this.spot(g);
       }
+      g.unseenT = g.sawPlayer ? 0 : g.unseenT + dt;
+      g.stare = Math.max(0, g.stare - dt);
 
       const inTunnel = g.cy === this.maze.tunnelRow && (g.cx <= 2 || g.cx >= this.maze.W - 3);
       const tunnel = inTunnel ? K.GHOST_TUNNEL_FACTOR : 1;
@@ -735,6 +746,7 @@ export class Simulation {
             }
           }
         } else if (g.checkSpot >= 0 && !chk) { g.checkSpot = -1; g.checkT = 0; }
+        if (g.stare > 0) { speed = 0; gaze = p; }
 
         // Configura zonas de repulsa alrededor de los escondites cuando el fantasma patrulla o se dispersa
         if (this.hidden && !this.shouldGhostInspectHide(g)) {
@@ -771,6 +783,26 @@ export class Simulation {
       }
       if (wrapped) this.emit({ type: "wrap", who: g.kind });
       if (!this.hidden) this.lunge(g, dt);
+    }
+  }
+
+  /** Lo ha descubierto: se para, lo mira y despues va. El Estatico no lo necesita, su manera de mirar ya es quedarse quieto. */
+  private spot(g: GhostSim): void {
+    const p = this.player;
+    if (!g.sawPlayer || g.kind === 3 || g.unseenT < STARE_AFTER || this.time < this.nextStare || Math.hypot(g.x - p.x, g.z - p.z) < STARE_MIN) return;
+    g.stare = this.diff.stare;
+    this.nextStare = this.time + STARE_GAP;
+    this.emit({ type: "spotted", ghost: g.kind, x: g.x, z: g.z, silent: g.silent });
+  }
+
+  /** La salida se abre con estruendo: los que lo oyen van a donde estaba el jugador al comerse el ultimo nodo. */
+  private alarm(): void {
+    const p = this.player, cell = this.maze.worldToCell(p.x, p.z), f = this.maze.distanceField([cell]);
+    for (const g of this.ghosts) {
+      if (!g.lethal || g.sawPlayer || f[g.cy * this.maze.W + g.cx] > this.diff.alarmCells) continue;
+      g.lastSeen = [cell[0], cell[1]];
+      g.lastHeading = [p.heading[0], p.heading[1]];
+      g.lostT = -ALARM_MEMORY;
     }
   }
 
@@ -1564,6 +1596,7 @@ export class Simulation {
       if (this.dotsEaten >= this.totalDots && !this.exitUnlocked) {
         this.exitUnlocked = true;
         this.maze.exitUnlocked = true;
+        this.alarm();
         this.emit({ type: "exitUnlocked" });
       }
     }
@@ -1793,7 +1826,7 @@ export class Simulation {
       }
     }
 
-    this.blackoutTimer -= dt;
+    if (!this.envHold) this.blackoutTimer -= dt;
     if (this.blackoutTimer <= 0) {
       this.blackoutTimer = (30 + this.envRng() * 14) / this.envScale;
       this.triggerZoneBlackout();
@@ -1837,7 +1870,7 @@ export class Simulation {
     if (Math.abs(dyaw) < 0.9) {
       this.turnAcc = Math.min(Math.PI * 2, this.turnAcc * Math.exp(-dt * 0.45) + Math.abs(dyaw));
     }
-    this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    if (!this.envHold) this.shiftTimer = Math.max(0, this.shiftTimer - dt);
 
     if (!this.hidden && this.ghosts.length > 0 && this.shiftTimer <= 0 && this.turnAcc >= 2.45) {
       if (this.tryMazeShift(false)) {

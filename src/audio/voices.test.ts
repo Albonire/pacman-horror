@@ -184,6 +184,18 @@ describe("Audio Posicional 3D HRTF, Susurros Sinteticos y Esfuerzo Fisico", () =
     }, 0.65, false);
   });
 
+  it("una fuente nueva suena en su sitio desde el primer instante, sin venir desde el origen del mapa", () => {
+    const { ctx } = makeMockAudioContext(), create = ctx.createPanner.bind(ctx);
+    // una rampa de verdad tarda en llegar: aqui, nunca
+    ctx.createPanner = () => {
+      const p = create();
+      for (const k of ["positionX", "positionY", "positionZ"] as const) p[k].linearRampToValueAtTime = () => p[k];
+      return p;
+    };
+    const p = new Synth(ctx).panner(5, 1, -7);
+    expect([p.positionX.value, p.positionY.value, p.positionZ.value]).toEqual([5, 1, -7]);
+  });
+
   it("sintetiza ecos de voz (susurros formanticos) y pasos pesados sincronizados con la velocidad", () => {
     const { ctx, createdFilters, createdOscs } = makeMockAudioContext();
     const S = new Synth(ctx);

@@ -216,7 +216,7 @@ const STOMACH: ThemeVisual = {
   floorCells: 2,
   wallBump: 1.3,
   pulse: { color: 0xff3a3a, speed: 1.9, amount: 0.9 },
-  lite: { wall: { deep: 0.5, high: 0.3, bump: 0.07 }, floor: { deep: 0.4, high: 0.32, bump: 0.05 }, ceiling: { deep: 0.5, high: 0.34, bump: 0.07 } },
+  lite: { wall: { deep: 0.62, high: 0.37, bump: 0.055 }, floor: { deep: 0.4, high: 0.32, bump: 0.05 }, ceiling: { deep: 0.6, high: 0.38, bump: 0.055 } },
   textures: () => ({ wall: stomachWall(), floor: stomachFloor(), ceiling: stomachCeiling() }),
 };
 

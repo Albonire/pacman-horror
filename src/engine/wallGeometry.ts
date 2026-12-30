@@ -41,7 +41,9 @@ export function buildWallGeometry(maze: Maze, opts: WallGeometryOptions = {}): T
   const col: number[] = [];
   const idx: number[] = [];
 
-  const isWall = (x: number, y: number) => maze.ch(x, y) === "#" || (x < 0 || x >= maze.W) && y !== maze.tunnelRow;
+  // al fondo de la salida no hay muro, sino una escalera (ver mouthView.ts)
+  const bx = maze.exit[0] - maze.exitDir[0], by = maze.exit[1] - maze.exitDir[1];
+  const isWall = (x: number, y: number) => (maze.ch(x, y) === "#" && !(x === bx && y === by)) || (x < 0 || x >= maze.W) && y !== maze.tunnelRow;
 
   const addFace = (wx: number, wz: number, f: Face, aoL: number, aoR: number, length = CELL) => {
     // vector derecho visto desde fuera: (-n) x up = (nz, 0, -nx)

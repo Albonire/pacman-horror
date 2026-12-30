@@ -82,13 +82,13 @@ const FACTORIES = {
 
   /** Silla de oficina: o mira a la pared, o esta volcada. */
   chair: ({ rng, worn, soft }) => {
-    const m = new Sculpt(rng() * 999), c = new Sculpt(rng() * 999), cloth = pick(rng, [0x4a3a26, 0x33402f, 0x2c3038]);
+    const m = new Sculpt(rng() * 999), c = new Sculpt(rng() * 999), cloth = pick(rng, [0x8a5f34, 0x5f7550, 0x56617a]);
     // volcada queda a lo largo del muro: de punta se hundiria en el
     const fallen = rng() < 0.35, turn = (fallen && rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * (fallen ? 0.44 : 0.9);
     const place = fallen ? { at: [Math.cos(turn) * 0.08, 0.27, 0] as V3, rot: [0, turn, Math.PI / 2 - 0.06] as V3 } : { rot: [0, turn, 0] as V3 };
     m.group(place, () => m.group({ at: [0, fallen ? -0.42 : 0, 0] }, () => {
       for (let k = 0; k < 5; k++) m.group({ rot: [0, (k / 5) * Math.PI * 2, 0] }, () => m.box([0.035, 0.03, 0.27], IRON, [0, 0.085, 0.14], 0.008, [0.12, 0, 0]).cyl(0.026, 0.026, 0.03, BLACK, [0, 0.03, 0.265], [0, 0, Math.PI / 2], 10));
-      m.cyl(0.028, 0.034, 0.33, 0x55575a, [0, 0.26, 0], undefined, 10).box([0.2, 0.025, 0.24], IRON, [0, 0.425, 0]).box([0.05, 0.34, 0.018], IRON, [0, 0.6, -0.235], 0.004, [-0.1, 0, 0]);
+      m.cyl(0.028, 0.034, 0.33, STEEL, [0, 0.26, 0], undefined, 10).box([0.2, 0.025, 0.24], IRON, [0, 0.425, 0]).box([0.05, 0.34, 0.018], IRON, [0, 0.6, -0.235], 0.004, [-0.1, 0, 0]);
       for (const x of [-0.24, 0.24]) m.box([0.03, 0.16, 0.03], IRON, [x, 0.55, 0]).box([0.05, 0.028, 0.24], BLACK, [x, 0.64, 0.01], 0.01);
     }));
     c.group(place, () => c.group({ at: [0, fallen ? -0.42 : 0, 0] }, () => {
@@ -354,20 +354,21 @@ const FACTORIES = {
     return { obj: group(s.mesh(worn), c.mesh(soft)), w: 1.95, d: 0.7, collide: true };
   },
 
-  iv: ({ rng, worn }) => {
-    const s = new Sculpt(rng() * 999), g = new THREE.Group(), lean = (rng() - 0.5) * 0.08;
-    s.group({ rot: [0, rng() * 1.2, lean] }, () => {
-      s.cyl(0.012, 0.012, 1.55, STEEL, [0, 0.86, 0], undefined, 8).cyl(0.018, 0.018, 0.6, 0x6d706c, [0, 0.4, 0], undefined, 8).cyl(0.03, 0.03, 0.05, IRON, [0, 0.72, 0], undefined, 10);
-      for (let k = 0; k < 5; k++) s.group({ rot: [0, (k / 5) * 6.283, 0] }, () => s.box([0.02, 0.018, 0.22], STEEL, [0, 0.075, 0.11], 0.005, [0.1, 0, 0]).ball(0.024, BLACK, [0, 0.026, 0.215], undefined, 8));
-      s.tube(curve([[-0.13, 1.66, 0], [-0.1, 1.62, 0], [0, 1.65, 0], [0.1, 1.62, 0], [0.13, 1.66, 0]], 14), 0.007, STEEL, 6);
-      // bolsa medio llena, gotero y tubo que acaba en el suelo
-      s.pad([0.13, 0.13, 0.045], 0x4d0a0c, [0.1, 1.43, 0], 0.02).pad([0.124, 0.1, 0.024], 0x9a8f84, [0.1, 1.525, 0], 0.011).box([0.03, 0.05, 0.006], 0x9a8f84, [0.1, 1.592, 0]).box([0.07, 0.05, 0.002], PAPER, [0.1, 1.45, 0.021]);
-      s.cyl(0.012, 0.012, 0.05, 0x8a7a76, [0.1, 1.345, 0], undefined, 7);
-      s.tube(curve([[0.1, 1.32, 0], [0.11, 1.05, 0.03], [0.17, 0.62, 0.08], [0.1, 0.32, 0.16], [0.16, 0.05, 0.19], [0.22, 0.012, 0.13], [0.2, 0.012, 0.26]], 30), 0.005, 0x5c1412, 5);
+  iv: ({ rng, worn, pulp }) => {
+    const s = new Sculpt(rng() * 999), sac = new Sculpt(rng() * 999), g = new THREE.Group(), chrome = 0xc4c8c4;
+    const stand = { rot: [0, rng() * 1.2, (rng() - 0.5) * 0.08] as V3 };
+    s.group(stand, () => {
+      s.cyl(0.016, 0.016, 1.5, chrome, [0, 0.9, 0], undefined, 8).cyl(0.024, 0.024, 0.62, STEEL, [0, 0.41, 0], undefined, 9).cyl(0.036, 0.036, 0.06, IRON, [0, 0.74, 0], undefined, 10);
+      for (let k = 0; k < 5; k++) s.group({ rot: [0, (k / 5) * 6.283, 0] }, () => s.box([0.028, 0.022, 0.23], chrome, [0, 0.078, 0.115], 0.006, [0.1, 0, 0]).ball(0.028, BLACK, [0, 0.03, 0.225], undefined, 8));
+      s.tube(curve([[-0.15, 1.7, 0], [-0.12, 1.65, 0], [0, 1.68, 0], [0.12, 1.65, 0], [0.15, 1.7, 0]], 14), 0.01, chrome, 6);
+      s.box([0.04, 0.07, 0.008], 0xa79c90, [0.12, 1.625, 0]).box([0.1, 0.075, 0.003], PAPER, [0.12, 1.445, 0.034]).cyl(0.015, 0.015, 0.07, 0xa39590, [0.12, 1.245, 0], undefined, 7);
     });
+    // la bolsa, a medio vaciar, y el tubo que acaba en el suelo
+    sac.group(stand, () => sac.pad([0.18, 0.2, 0.062], 0x8e0f10, [0.12, 1.38, 0], 0.028).pad([0.172, 0.14, 0.032], 0xa2796c, [0.12, 1.53, 0], 0.015)
+      .tube(curve([[0.12, 1.21, 0], [0.13, 1.0, 0.03], [0.19, 0.6, 0.08], [0.11, 0.32, 0.17], [0.17, 0.05, 0.2], [0.23, 0.014, 0.14], [0.2, 0.014, 0.28]], 30), 0.008, 0x8a1512, 5));
     const pool = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.28), new THREE.MeshStandardMaterial({ map: puddleTexture(), color: 0x5a0806, roughness: 0.15, transparent: true, depthWrite: false }));
     pool.rotation.set(-Math.PI / 2, 0, rng() * 3); pool.position.set(0.18, 0.012, 0.2);
-    g.add(s.mesh(worn), pool);
+    g.add(s.mesh(worn), sac.mesh(pulp), pool);
     return { obj: g, w: 0.5, d: 0.5, collide: true };
   },
 
