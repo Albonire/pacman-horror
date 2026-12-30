@@ -20,27 +20,38 @@ const BOB = /* glsl */ `
   float bob = sin(uTime * 2.2 + ph) * 0.045;
 `;
 
+/**
+ * Cada perla son dos triangulos que miran a la camara, y la esfera se calcula en cada pixel: hay cientos y se dibujan todas,
+ * asi que con mallas serian lo mas caro de la escena, y de cerca se les verian los lados.
+ */
 function beadMaterial(): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xc98a2c, emissive: COLORS.dot, emissiveIntensity: 1, roughness: 0.22 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xc98a2c, emissive: COLORS.dot, emissiveIntensity: 1, roughness: 0.22, alphaToCoverage: true });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uTime;\nvarying float vEmber;")
+      .replace("#include <common>", "#include <common>\nuniform float uTime;\nvarying float vEmber;\nvarying vec2 vBead;")
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         {${BOB}
+          vBead = uv * 2.0 - 1.0;
+          transformed = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]) * position.x + vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]) * position.y;
           transformed.y += bob;
           vEmber = 0.82 + 0.18 * sin(uTime * 3.0 + ph * 2.0);
         }`);
-    // brasa: casi blanca en el centro, naranja oscuro en el contorno; a cualquier distancia se lee como una esfera
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying float vEmber;")
+      .replace("#include <common>", "#include <common>\nvarying float vEmber;\nvarying vec2 vBead;")
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
+        float bq = length(vBead);
+        if (bq > 1.0) discard;
+        diffuseColor.a = min(1.0, (1.0 - bq) / fwidth(bq));
+        float facing = sqrt(1.0 - bq * bq);`)
+      .replace("#include <normal_fragment_begin>", `
+        vec3 toEye = normalize(vViewPosition), across = normalize(vec3(toEye.z, 0.0, -toEye.x));
+        vec3 normal = across * vBead.x + cross(toEye, across) * vBead.y + toEye * facing, nonPerturbedNormal = normal;`)
+      // brasa: casi blanca en el centro, naranja oscuro en el contorno; a cualquier distancia se lee como una esfera
       .replace("#include <emissivemap_fragment>", `
-        {
-          float rg = clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0);
-          vec3 ember = mix(vec3(0.42, 0.1, 0.012), emissive, smoothstep(0.2, 0.75, rg));
-          ember = mix(ember, vec3(1.0, 0.9, 0.62), smoothstep(0.72, 1.0, rg));
-          totalEmissiveRadiance = ember * (0.16 + 1.05 * rg * rg) * vEmber;
-        }`);
+        vec3 ember = mix(vec3(0.42, 0.1, 0.012), emissive, smoothstep(0.2, 0.75, facing));
+        ember = mix(ember, vec3(1.0, 0.9, 0.62), smoothstep(0.72, 1.0, facing));
+        totalEmissiveRadiance = ember * (0.16 + 1.05 * facing * facing) * vEmber;`);
   };
   mat.customProgramCacheKey = () => "dot_bead";
   return mat;
@@ -122,7 +133,7 @@ export class DotField {
   constructor(private readonly maze: Maze, grid: Uint8Array) {
     let n = 0;
     for (let c = 0; c < grid.length; c++) n += grid[c] ? 1 : 0;
-    this.mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(RADIUS, 12, 9), beadMaterial(), n);
+    this.mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(RADIUS * 2, RADIUS * 2), beadMaterial(), n);
     this.halo = new THREE.InstancedMesh(haloGeometry(), haloMaterial(), n);
     this.halo.instanceMatrix = this.mesh.instanceMatrix;
     this.halo.renderOrder = -1; // antes que humo, haces y fantasmas translucidos: ellos lo tapan a el
