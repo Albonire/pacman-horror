@@ -42,7 +42,8 @@ export class Input {
   private lastClientX: number | null = null;
   private lastClientY: number | null = null;
 
-  // Entrada virtual para dispositivos tactiles / joystick movil
+  // Entrada virtual para dispositivos tactiles / joystick movil. Manda lo ultimo que se uso: un toque suelto en un portatil
+  // con pantalla tactil no puede dejar sin raton el resto de la partida
   touchActive = false;
   private virtualMove = { forward: 0, strafe: 0 };
   private virtualAutoSprint = false;
@@ -70,6 +71,7 @@ export class Input {
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
     window.addEventListener("touchstart", this.onWindowTouch, { passive: true });
+    window.addEventListener("touchend", this.onWindowTouch, { passive: true });
     document.addEventListener("mousemove", this.onMouseMove);
     document.addEventListener("pointerlockchange", this.onLockChange);
     document.addEventListener("pointerlockerror", this.onLockErr);
@@ -87,6 +89,7 @@ export class Input {
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("touchstart", this.onWindowTouch);
+    window.removeEventListener("touchend", this.onWindowTouch);
     document.removeEventListener("mousemove", this.onMouseMove);
     document.removeEventListener("pointerlockchange", this.onLockChange);
     document.removeEventListener("pointerlockerror", this.onLockErr);
@@ -325,7 +328,8 @@ export class Input {
 
   private onMouseDown = (e: MouseEvent): void => {
     if (!this.capture) return;
-    if (performance.now() - this.lastTouchAt < 500) return;
+    if (performance.now() - this.lastTouchAt < 500) return; // el navegador imita un clic tras cada toque
+    this.touchActive = false;
     if (e.button === 2) { this.rmb = true; e.preventDefault(); }
     if (e.button === 0) {
       if (this.mode === "mouse" && !this.locked) {

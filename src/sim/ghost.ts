@@ -54,6 +54,10 @@ export class GhostSim {
   lastHeading: Cell = [0, 0];
   /** True si el ultimo contacto fue visual (sin error de giro y con embestida segura). */
   sawPlayer = false;
+  /** Segundos desde que lo vio por ultima vez con sus propios ojos. */
+  unseenT = 99;
+  /** Segundos que le quedan de quedarse mirandolo: acaba de descubrirlo y aun no se ha lanzado. */
+  stare = 0;
 
   // revision de armarios cerca de donde perdio al jugador
   /** Indice del escondite que va a revisar (-1 ninguno). */
@@ -123,6 +127,8 @@ export class GhostSim {
     this.lastSeen = null;
     this.lostT = 0;
     this.sawPlayer = false;
+    this.unseenT = 99;
+    this.stare = 0;
     this.lastHeading = [0, 0];
     this.patrolIdx = this.kind;
     // mira hacia un pasillo abierto

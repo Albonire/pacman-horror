@@ -3,23 +3,24 @@
 import type { ThemeId } from "../config/campaign";
 import type { FaceKind } from "../gfx/faces";
 import { Ambience, THEME_AUDIO } from "./ambience";
-import { Dread, type DreadKind } from "./dread";
+import { Dread, bakeDread, type DreadKind } from "./dread";
+import { bakeSpots, playSpot, type SpotKind } from "./spots";
 import { MenuBed } from "./menubed";
-import { Drone, Siren } from "./music";
+import { Drone, Siren, Unease } from "./music";
 import { bakeAll, bakedReady } from "./baked";
 import { recorder } from "./recorder";
 import * as fx from "./sfx";
 import { Synth } from "./synth";
 import type { AudioFrame, GameAudio } from "./types";
-import { BreathEngine, GhostVoice } from "./voices";
+import { bakeVoices, BreathEngine, GhostVoice } from "./voices";
 
 /**
  * Tabla de mezcla: factor aplicado a cada efecto. Calibrada midiendo picos con un OfflineAudioContext
  * (el compresor del bus maestro aporta ganancia de compensacion, asi que los transitorios suben mucho).
  */
 const MIX = {
-  waka: 0.4, step: 0.6, bite: 0.26, ghostEaten: 0.32, pellet: 0.5, heartbeat: 0.75, scream: 0.8,
-  screamerFlash: 0.95, scareHit: 0.9, pickup: 0.5, switchOn: 0.6, hide: 0.7, dread: 0.6, flashlight: 0.6, fruit: 0.5, wake: 0.6, pant: 1.1,
+  waka: 0.45, step: 0.95, bite: 0.26, ghostEaten: 0.32, pellet: 0.5, heartbeat: 0.75, scream: 0.8,
+  screamerFlash: 0.95, scareHit: 0.9, pickup: 0.5, switchOn: 0.6, hide: 0.7, flashlight: 0.6, fruit: 0.5, wake: 0.6, pant: 1.1,
 } as const;
 
 /** Eventos que el navegador acepta como gesto para desbloquear el audio. */
@@ -55,6 +56,7 @@ export class HorrorAudio implements GameAudio {
   private drone: Drone | null = null;
   private siren: Siren | null = null;
   private dread: Dread | null = null;
+  private unease: Unease | null = null;
   private bed: MenuBed | null = null;
   private bedOn = false;
   private breath = new BreathEngine();
@@ -328,7 +330,7 @@ export class HorrorAudio implements GameAudio {
   /** Sonidos frecuentes pre-renderizados: se calculan tras el primer segundo de audio, de uno en uno, fuera del camino critico. */
   private scheduleBakes(S: Synth): void {
     if (typeof window === "undefined") return;
-    window.setTimeout(() => { if (this.S === S) bakeAll(S); }, 1500);
+    window.setTimeout(() => { if (this.S === S) { bakeAll(S); fx.bakeFx(S); bakeVoices(S); bakeSpots(S); bakeDread(S); } }, 1500);
   }
 
   /** Una linea del registro de vuelo. */
@@ -492,7 +494,8 @@ export class HorrorAudio implements GameAudio {
     this.clockWall = 0; this.stalledFor = 0; this.notRunningFor = 0;
     const old = this.S;
     if (reuse) for (const stop of [() => this.ambience?.stop(0.05), () => this.drone?.dispose()]) { try { stop(); } catch { /* ya parado */ } }
-    this.ambience = null; this.drone = null; this.siren = null; this.dread = null;
+    try { this.unease?.dispose(); } catch { /* ya parado */ }
+    this.ambience = null; this.drone = null; this.siren = null; this.dread = null; this.unease = null;
     this.bed?.dispose(); this.bed = null;
     for (const v of this.voices.values()) { try { v.dispose(); } catch { /* ya parado */ } }
     this.voices.clear();
@@ -515,7 +518,8 @@ export class HorrorAudio implements GameAudio {
     this.ambience = new Ambience(S, this.theme);
     this.drone = new Drone(S, ta.droneRoot);
     this.siren = new Siren(S);
-    this.dread = new Dread(S);
+    this.dread = new Dread(S, this.theme);
+    this.unease = new Unease(S);
     this.bed = new MenuBed(S, this.bedOn);
   }
 
@@ -538,6 +542,7 @@ export class HorrorAudio implements GameAudio {
     S.setReverb(ta.reverbSeconds, ta.reverbDamp);
     this.ambience = new Ambience(S, theme);
     this.drone = new Drone(S, ta.droneRoot);
+    this.dread?.setTheme(theme);
   }
 
   update(f: AudioFrame): void {
@@ -545,14 +550,17 @@ export class HorrorAudio implements GameAudio {
     if (!S || this.suspended) return;
     if (!this.assumeRunning && S.ctx.state !== "running") { this.kick(); return; }
     S.setListener(f.listener.x, f.listener.y, f.listener.z, f.listener.fx, f.listener.fy, f.listener.fz);
+    // antes de que pase algo el lugar se va callando, y lo que queda es el zumbido
+    const squeeze = f.dead ? 0 : f.fear?.squeeze ?? 0;
     this.ambience?.update(f.dt);
-    this.ambience?.setDark(f.darkness);
+    this.ambience?.setDark(Math.max(f.darkness, squeeze * 0.9));
+    this.unease?.update(squeeze);
     this.drone?.update(f.tension);
     this.siren?.update(f.dt, { progress: f.progress, chasing: f.chasing, tension: f.tension, powered: f.powered, powerLow: f.powerLow });
     // durante la muerte se corta todo lo organico: el silencio previo al grito debe ser real
     if (f.dead) this.lastDead = performance.now() / 1000;
     else {
-      this.dread?.update({ dt: f.dt, tension: f.tension, chasing: f.chasing, intensity: f.dread * (1 + f.darkness * 1.2), listener: { x: f.listener.x, z: f.listener.z, fx: f.listener.fx, fz: f.listener.fz } });
+      this.dread?.update({ dt: f.dt, tension: f.tension, chasing: f.chasing, intensity: f.dread * (1 + f.darkness * 1.2), phase: f.fear?.phase, listener: { x: f.listener.x, z: f.listener.z, fx: f.listener.fx, fz: f.listener.fz } });
       this.breath.update(S, f.dt, {
         exertion: f.exertion, tension: f.tension, running: f.running, exhausted: f.exhausted,
         hidden: f.hidden, hiddenNearGhost: f.hiddenNearGhost, holding: f.holding,
@@ -618,10 +626,6 @@ export class HorrorAudio implements GameAudio {
   playGameOver(): void { this.with((S) => fx.gameOver(S)); }
   playUiClick(): void { this.with((S) => fx.uiClick(S)); }
   playStinger(strength: number): void { this.with((S) => fx.stinger(S, strength)); }
-  playBang(x: number, y: number, z: number): void { this.with((S) => fx.bang(S, x, y, z)); }
-  playWhisper(x: number, y: number, z: number): void { this.with((S) => fx.whisper(S, x, y, z)); }
-  playFootsteps(x: number, y: number, z: number): void { this.with((S) => fx.footsteps(S, x, y, z)); }
-  playBeacon(x: number, y: number, z: number): void { this.with((S) => fx.beacon(S, x, y, z), MIX.hide); }
   playBlackout(on: boolean): void { this.with((S) => fx.blackout(S, on)); }
   playScreamerFlash(strength = 1): void { this.with((S) => fx.screamerFlash(S, strength), MIX.screamerFlash); }
   duck(level: number, secs: number): void { this.S?.duck(level, secs); }
@@ -636,14 +640,12 @@ export class HorrorAudio implements GameAudio {
   playGasp(): void { this.with((S) => fx.gasp(S), MIX.hide); }
   playHeartbeat(strength: number): void { this.with((S) => fx.heartbeat(S, strength), MIX.heartbeat); }
   playScareHit(strength: number): void { this.with((S) => fx.scareHit(S, strength), MIX.scareHit); }
-  playDread(kind: string): void {
-    this.with((S) => this.dread?.play(kind as DreadKind, { dt: 0, tension: 0, chasing: false, intensity: 1, listener: { x: S.ctx.listener.positionX?.value ?? 0, z: S.ctx.listener.positionZ?.value ?? 0, fx: S.ctx.listener.forwardX?.value ?? 0, fz: S.ctx.listener.forwardZ?.value ?? -1 } }), MIX.dread);
+  playAt(kind: SpotKind, x: number, y: number, z: number): void { this.with((S) => playSpot(S, kind, x, y, z)); }
+  playDread(kind: DreadKind, at?: readonly [number, number, number]): void {
+    this.with(({ ctx: { listener: l } }) => this.dread?.play(kind, { x: l.positionX?.value ?? 0, z: l.positionZ?.value ?? 0, fx: l.forwardX?.value ?? 0, fz: l.forwardZ?.value ?? -1 }, at));
   }
-  playSteamWarning(x: number, y: number, z: number): void { this.with((S) => fx.steamWarning(S, x, y, z), 0.55); }
-  playSteamBurst(x: number, y: number, z: number): void { this.with((S) => fx.steamBurst(S, x, y, z), 0.65); }
+  hushDread(): void { this.dread?.hush(); }
   playSteamCough(): void { this.with((S) => fx.steamCough(S), 0.65); }
-  playBreakerTrip(x: number, y: number, z: number): void { this.with((S) => fx.breakerTrip(S, x, y, z), 0.7); }
-  playMazeShift(x: number, y: number, z: number): void { this.with((S) => fx.mazeShift(S, x, y, z), 0.65); }
 
   dispose(): void {
     this.unbindEarlyGestures();
@@ -657,6 +659,7 @@ export class HorrorAudio implements GameAudio {
     this.drone?.dispose();
     this.siren?.dispose();
     this.dread?.dispose();
+    this.unease?.dispose();
     const S = this.S;
     this.S = null;
     if (S) void S.ctx.close();

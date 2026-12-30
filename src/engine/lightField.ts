@@ -362,10 +362,13 @@ export interface FieldOptions {
   steps: number;
 }
 
-/** Hace que un material estandar reciba el campo de luz. Se puede llamar varias veces sobre el mismo material. */
+/**
+ * Hace que un material estandar reciba el campo de luz; a uno que solo brilla (lamparas, ojos, nodos) le da el mismo aire
+ * que a las paredes, o de lejos seria un recorte negro. Se puede llamar varias veces sobre el mismo material.
+ */
 export function applyFieldToMaterial(m: THREE.Material, opt: FieldOptions): void {
-  const std = m as THREE.MeshStandardMaterial;
-  if (!std.isMeshStandardMaterial || m.userData.lightField) return;
+  const glows = (m as THREE.MeshBasicMaterial).isMeshBasicMaterial && !m.transparent && (m as THREE.MeshBasicMaterial).fog;
+  if (!((m as THREE.MeshStandardMaterial).isMeshStandardMaterial || glows) || m.userData.lightField) return;
   m.userData.lightField = true;
   const prev = m.onBeforeCompile;
   const prevKey = m.customProgramCacheKey.call(m);
@@ -384,7 +387,7 @@ export function applyFieldToMaterial(m: THREE.Material, opt: FieldOptions): void
   m.needsUpdate = true;
 }
 
-/** Aplica el campo a todos los materiales estandar de un objeto. */
+/** Aplica el campo a todos los materiales de un objeto que lo admiten. */
 export function applyLightField(root: THREE.Object3D, opt: FieldOptions): void {
   root.traverse((o) => {
     const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;

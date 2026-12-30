@@ -28,6 +28,8 @@ export interface DifficultyDef {
   /** Tacticas de equipo: 0 ninguna (Aprendiz), 1 pinza al ver al jugador (Normal), 2 pinza y prediccion de hacia donde huye. */
   tactics: 0 | 1 | 2;
   silentChance: number; // prob. de que un fantasma peligroso se acerque sin hacer ruido en cada periodo
+  stare: number; // segundos que un fantasma se queda mirando al jugador cuando lo descubre, antes de lanzarse
+  alarmCells: number; // celdas de pasillo a las que se oye abrirse la salida
 }
 
 export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
@@ -55,6 +57,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
     stalkerDelay: 2.6,
     tactics: 0,
     silentChance: 0.25,
+    stare: 0.8,
+    alarmCells: 0,
   },
   normal: {
     id: "normal",
@@ -80,6 +84,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
     stalkerDelay: 1.8,
     tactics: 1,
     silentChance: 0.4,
+    stare: 0.6,
+    alarmCells: 14,
   },
   nightmare: {
     id: "nightmare",
@@ -105,6 +111,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
     stalkerDelay: 1.2,
     tactics: 2,
     silentChance: 0.55,
+    stare: 0.45,
+    alarmCells: 24,
   },
   oneLife: {
     id: "oneLife",
@@ -130,6 +138,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
     stalkerDelay: 1.2,
     tactics: 2,
     silentChance: 0.6,
+    stare: 0.4,
+    alarmCells: 99,
   },
 };
 

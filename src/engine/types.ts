@@ -101,6 +101,8 @@ export interface HudState {
   muted: boolean;
   /** Accion contextual al alcance ("hide" | "switch" | "leave" | null) para iluminar el boton tactil. */
   interactHint?: "hide" | "switch" | "leave" | "tape" | null;
+  /** Se esta jugando con el dedo: botones en pantalla y sus nombres, en vez de teclas. */
+  touch: boolean;
 }
 
 /** Superficie que el motor usa para hablar con la interfaz (implementada por React). */

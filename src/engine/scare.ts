@@ -10,7 +10,7 @@ import type { GhostView } from "./ghostView";
 import { triggerCaughtHaptics, triggerScreamerHaptics } from "./haptics";
 import type { CameraRig } from "./rig";
 import { preloadScreamImages, screamImage } from "./screamImages";
-import type { ScareLevel } from "./settings";
+import { showsFaces, type ScareLevel } from "./settings";
 
 export interface ScareDeps {
   rig: CameraRig;
@@ -270,7 +270,7 @@ export class ScareSystem {
     // 4) la imagen 2D llena la pantalla; cortes a negro en lugar de destellos
     this.resize();
     const c = this.d.canvas, ctx = this.ctx;
-    const show = this.level === "full" || this.level === "reduced";
+    const show = showsFaces(this.level);
     const cut = this.level === "full" && DEATH_CUTS.some(([a, b]) => t >= a && t < b);
     if (show && t >= 0.38 && t < len) {
       if (cut !== this.lastCut || this.frameSeed === 0) { this.frameSeed = Math.floor(Math.random() * 1e6); }
@@ -329,9 +329,9 @@ export class ScareSystem {
 
   // ------------------- screamers de destello -------------------
 
-  /** Cara fugaz a pantalla completa (susto ambiental). Sin luz blanca: la imagen entra y sale a negro con un estallido sonoro fuerte y momentaneo. */
-  flashFace(kind: FaceKind, seconds = 0.28, dim = 0): void {
-    if (this.level === "off" || this.level === "nofullscreen" || this.deathRunning) return;
+  /** Cara fugaz a pantalla completa (susto ambiental). Sin luz blanca: la imagen entra y sale a negro con un estallido sonoro fuerte y momentaneo. False si los ajustes no la permiten. */
+  flashFace(kind: FaceKind, seconds = 0.28, dim = 0): boolean {
+    if (!showsFaces(this.level) || this.deathRunning) return false;
     this.flashT = 0;
     this.flashLen = this.level === "reduced" ? Math.min(seconds, 0.16) : seconds;
     this.flashKind = kind;
@@ -342,6 +342,7 @@ export class ScareSystem {
     triggerScreamerHaptics(strength, this.level);
     this.d.rig.addTrauma(dim > 0 ? 0.32 : 0.62);
     this.resize();
+    return true;
   }
 
   updateFlash(dt: number): void {

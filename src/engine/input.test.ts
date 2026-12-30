@@ -174,5 +174,22 @@ describe("Input", () => {
     expect(input.sprint).toBe(false);
     input.detach();
   });
-});
 
+  it("manda lo ultimo que se uso: un toque suelto no deja sin raton", () => {
+    vi.useFakeTimers();
+    const { el, input, dispatch } = makeInput();
+    const click = () => el.dispatchEvent({ type: "mousedown", button: 0, preventDefault: vi.fn() } as unknown as Event);
+    input.capture = true;
+    input.mode = "mouse";
+    dispatch("touchstart", {});
+    dispatch("touchend", {});
+    click(); // el que imita el navegador justo despues del toque
+    expect(input.touchActive).toBe(true);
+    vi.advanceTimersByTime(900);
+    click();
+    expect(input.touchActive).toBe(false);
+    expect(el.requestPointerLock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    input.detach();
+  });
+});

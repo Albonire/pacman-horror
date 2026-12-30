@@ -11,6 +11,8 @@ export type SimEvent =
   | { type: "fruitEaten"; points: number; x: number; z: number }
   | { type: "ghostWake"; ghost: GhostKind; startled: boolean }
   | { type: "ghostStartle"; ghost: GhostKind }
+  /** Un fantasma que llevaba rato sin ver al jugador lo descubre: se queda mirandolo un instante antes de lanzarse. */
+  | { type: "spotted"; ghost: GhostKind; x: number; z: number; silent: boolean }
   | { type: "waveChange"; mode: "scatter" | "chase" }
   | { type: "caught"; ghost: GhostKind }
   | { type: "exitUnlocked" }

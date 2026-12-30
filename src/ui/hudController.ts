@@ -24,6 +24,9 @@ export class HudController implements HudApi {
   private flashTimer: number | null = null;
   private lastLives = -1;
   private lastMaxLives = -1;
+  /** Ultima vez que cada barra tuvo algo que contar, y si entonces habia luz. */
+  private busyAt = { stamina: performance.now(), battery: performance.now(), bite: performance.now() };
+  private lit = true;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -43,6 +46,16 @@ export class HudController implements HudApi {
     this.last[key] = value;
     fn(value);
     void name;
+  }
+
+  /** Una barra que no pide nada se atenua: lo que no hace falta mirar, que no estorbe. */
+  private rest(name: "stamina" | "battery" | "bite", quiet: boolean): void {
+    const now = performance.now();
+    if (!quiet) this.busyAt[name] = now;
+    this.set(`rest-${name}`, name, now - this.busyAt[name] > 2600 ? "1" : "0", (v) => {
+      const group = this.el[name].closest<HTMLElement>(".hud-bar-group");
+      if (group) group.dataset.rest = v;
+    });
   }
 
   setVisible(v: boolean): void {
@@ -83,6 +96,10 @@ export class HudController implements HudApi {
       e.bite.classList.toggle("bar-ready", bi >= 100);
       this.root.dataset.biteReady = bi >= 100 ? "1" : "0";
     });
+    this.rest("stamina", st >= 100 && !s.exhausted);
+    this.rest("battery", ba > 35 && s.lightOn === this.lit);
+    this.rest("bite", bi >= 100);
+    this.lit = s.lightOn;
     this.set("power", "power", s.powerFrac > 0 ? "1" : "0", (v) => { e.power.dataset.on = v; });
     if (s.powerFrac > 0) {
       (e.powerFill as HTMLElement).style.width = `${Math.round(s.powerFrac * 100)}%`;
@@ -103,6 +120,7 @@ export class HudController implements HudApi {
     this.set("hide", "hide", s.hidden ? "1" : "0", (v) => {
       e.hide.style.opacity = v;
       this.root.dataset.hidden = v;
+      if (this.optEl.touchSonarLabel) this.optEl.touchSonarLabel.textContent = v === "1" ? "LATIDO" : "SONAR";
     });
     this.set("holding", "hide", s.holding ? "1" : "0", (v) => { e.hide.dataset.holding = v; });
     this.set("hideKind", "hideTitle", s.hideKind ?? "locker", (v) => {
@@ -111,6 +129,7 @@ export class HudController implements HudApi {
         v === "table" ? "BAJO LA MESA" :
         "ARMARIO METÁLICO";
     });
+    this.set("touch", "hide", s.touch ? "1" : "0", (v) => { this.root.dataset.touchMode = v; });
     const interactState = s.hidden ? "leave" : (s.interactHint ?? "");
     this.set("interactState", "hide", interactState, (v) => {
       this.root.dataset.interact = v;
@@ -126,9 +145,6 @@ export class HudController implements HudApi {
     this.set("heartGame", "heartGame", s.hidden && s.heartMinigame ? "1" : "0", (v) => {
       e.heartGame.style.opacity = v;
       this.root.dataset.heart = v;
-      if (this.optEl.touchSonarLabel) {
-        this.optEl.touchSonarLabel.textContent = v === "1" ? "LATIDO" : "SONAR";
-      }
     });
     if (s.hidden && s.heartMinigame) {
       const winPct = Math.round(s.heartWindow * 200);

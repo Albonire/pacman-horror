@@ -1,5 +1,8 @@
 import type { ThemeId } from "../config/campaign";
+import type { FearPhase } from "../engine/pacing";
 import type { FaceKind } from "../gfx/faces";
+import type { DreadKind } from "./dread";
+import type { SpotKind } from "./spots";
 import type { GhostMode } from "../sim/ghost";
 
 export interface AudioGhost {
@@ -48,6 +51,8 @@ export interface AudioFrame {
   holding?: boolean;
   /** True durante la secuencia de muerte: se corta la respiracion para dejar silencio real. */
   dead?: boolean;
+  /** Ritmo del miedo: que suena en la calma y cuanto aprieta la sospecha (ver engine/pacing.ts). */
+  fear?: { phase: FearPhase; squeeze: number };
 }
 
 /** Superficie de audio que usa el motor. Implementada por HorrorAudio (Web Audio) y NullAudio (silencio). */
@@ -94,11 +99,6 @@ export interface GameAudio {
   playUiClick(): void;
   /** Sustos ambientales. */
   playStinger(strength: number): void;
-  playBang(x: number, y: number, z: number): void;
-  playWhisper(x: number, y: number, z: number): void;
-  playFootsteps(x: number, y: number, z: number): void;
-  /** Pulso de la salida abierta, desde la direccion de la salida. */
-  playBeacon(x: number, y: number, z: number): void;
   playBlackout(on: boolean): void;
   /** Efecto de screamer de flash (cara a pantalla completa): impacto fuerte y momentaneo. */
   playScreamerFlash(strength?: number): void;
@@ -116,14 +116,13 @@ export interface GameAudio {
   playGasp(): void;
   /** Golpe de susto sincronizado con un destello de screamer. */
   playScareHit(strength: number): void;
-  /** Fuerza un sonido de pavor concreto (depuracion y pruebas). */
-  playDread(kind: string): void;
-  /** Eventos ambientales dinamicos (vapor, apagones de zona y pasillos cambiantes). */
-  playSteamWarning(x: number, y: number, z: number): void;
-  playSteamBurst(x: number, y: number, z: number): void;
+  /** Un sonido con sitio en el mapa: pasos ajenos, lamparas que fallan, golpes, vapor... */
+  playAt(kind: SpotKind, x: number, y: number, z: number): void;
+  /** Un sonido de pavor concreto, desde `at` si se da (si no, desde donde le parezca). */
+  playDread(kind: DreadKind, at?: readonly [number, number, number]): void;
+  /** Corta en seco lo que se haya pedido con `playDread`. */
+  hushDread(): void;
   playSteamCough(): void;
-  playBreakerTrip(x: number, y: number, z: number): void;
-  playMazeShift(x: number, y: number, z: number): void;
   dispose(): void;
 }
 
@@ -159,10 +158,6 @@ export class NullAudio implements GameAudio {
   playGameOver(): void {}
   playUiClick(): void {}
   playStinger(): void {}
-  playBang(): void {}
-  playWhisper(): void {}
-  playFootsteps(): void {}
-  playBeacon(): void {}
   playBlackout(): void {}
   playScreamerFlash(_strength?: number): void {}
   playHeartbeat(): void {}
@@ -176,11 +171,9 @@ export class NullAudio implements GameAudio {
   playHide(): void {}
   playGasp(): void {}
   playScareHit(): void {}
+  playAt(): void {}
   playDread(): void {}
-  playSteamWarning(): void {}
-  playSteamBurst(): void {}
+  hushDread(): void {}
   playSteamCough(): void {}
-  playBreakerTrip(): void {}
-  playMazeShift(): void {}
   dispose(): void {}
 }

@@ -2,7 +2,7 @@
 // Uso: npm run build && npm run smoke [juego|audio|descenso]   (sin argumento, las tres partes a la vez)
 // Necesita Playwright con Chromium, que no es dependencia del proyecto: npx playwright install chromium
 //
-// juego:    advertencia, menu, dificultad, ficha, teclado real, pausa, escondite, luces, muerte y victoria
+// juego:    advertencia, menu, dificultad, ficha, teclado real, pausa, escondite, luces, los sustos del director, muerte, fin de partida y victoria
 // audio:    recuperacion del contexto, curas, registro F9 y tamano de buffer
 // descenso: racha, cinta, archivo, pisos, pactos, rango y marcas guardadas
 // Falla ante cualquier error de consola o excepcion.
@@ -127,7 +127,8 @@ try {
     await g(() => { const s = window.__umbral.sim; s.streak = 27; s.streakT = 2; });
     await holdFor(["KeyW"], 1.4);
     check("comer nodos seguidos sube la racha y el HUD la muestra", await waitFn(() => { const e = document.querySelector('[data-hud="streak"]'); return e.dataset.on === "1" && /x[2-5]/.test(e.textContent); }, { timeout: 15000 }).then(() => true, () => false));
-    await g(() => { const s = window.__umbral.sim, t = s.tapes[0]; s.hideSpots = []; s.switches = []; s.player.x = t.x; s.player.z = t.z; s.player.vx = s.player.vz = 0; });
+    // al centro de su celda: la cinta esta pegada al muro, donde un cuerpo no cabe
+    await g(() => { const s = window.__umbral.sim, w = s.maze.cellToWorld(...s.tapes[0].cell); s.hideSpots = []; s.switches = []; s.player.x = w.x; s.player.z = w.z; s.player.vx = s.player.vz = 0; });
     check("junto a la cinta la pista es recogerla", await waitFn(() => window.__umbral.sim.interactHint === "tape", { timeout: 15000 }).then(() => true, () => false));
     await page.keyboard.press("KeyE");
     check("E recoge la cinta, la muestra y la guarda en el acto", await waitFn(() => document.querySelector('[data-hud="tape"]').dataset.on === "1" && JSON.parse(localStorage.getItem("umbral.progress.v1")).tapes.length === 1, { timeout: 15000 }).then(() => true, () => false));
@@ -196,6 +197,44 @@ try {
     return { eaten, shifts, ghosts, missing };
   });
   check("ningun nodo comido vuelve a verse aunque cambien los pasillos", nodes.eaten > 50 && nodes.shifts > 3 && nodes.ghosts === 0 && nodes.missing === 0, JSON.stringify(nodes));
+
+  // director: todas las sospechas y los golpes, de uno en uno y hasta el final, buscandoles sitio por el mapa
+  const kinds = await page.evaluate(() => {
+    const g = window.__umbral, s = g.sim;
+    window.__home = { x: s.player.x, z: s.player.z };
+    g.director.debugHold = true;
+    for (const x of s.ghosts) { x.mode = "dormant"; x.wakeTimer = 1e9; }
+    return [...g.director.debugKinds];
+  });
+  const unplayed = [], dirty = [];
+  for (const kind of kinds) {
+    const r = await page.evaluate((kind) => {
+      const g = window.__umbral, s = g.sim, m = s.maze, p = s.player, D = g.director, run = (n) => { for (let i = 0; i < n; i++) g.advance(1 / 20, false); };
+      const spots = s.hideSpots, places = kind === "slit" ? spots.map((h) => ({ x: h.x, z: h.z, yaw: 0, h })) : [];
+      if (!places.length) for (let c = 0; c < m.W * m.H; c++) {
+        const k = (c * 7919) % (m.W * m.H), x = k % m.W, y = Math.floor(k / m.W);
+        if (m.inBounds(x, y) && m.isWalkable(x, y)) for (let q = 0; q < 4; q++) places.push({ ...m.cellToWorld(x, y), yaw: (q * Math.PI) / 2 });
+      }
+      let started = false;
+      for (const at of places) {
+        s.hidden = null; s.hideCd = 0;
+        p.x = at.x; p.z = at.z; p.vx = p.vz = 0; p.yaw = p.viewYaw = at.yaw; p.lightOn = true; p.battery = 100;
+        if (at.h) g.interactReq = true;
+        run(2);
+        if (kind === "blip") p.sonarOpen = true;
+        if ((started = D.debugTrigger(kind))) break;
+      }
+      for (let i = 0; i < 80 && D.debugActive; i++) run(10); // el mas largo, una llamada a la que nadie acude, dura medio minuto
+      const stuck = !!D.debugActive;
+      D.cancel(); s.hidden = null;
+      const clean = !stuck && !D.fake && ![...g.apparitions.values()].some((v) => v.group.visible) && g.lightsMul === 1 && g.beamMul === 1 && !g.pitchDark && !g.radar.fake && g.view.lampCut.every((v) => v === 1);
+      return { started, clean };
+    }, kind);
+    if (!r.started) unplayed.push(kind);
+    if (!r.clean) dirty.push(kind);
+  }
+  await page.evaluate(() => { const g = window.__umbral; Object.assign(g.sim.player, window.__home); g.director.debugHold = false; g.sim.player.invuln = 99; });
+  check("cada sospecha y cada golpe del director encuentra sitio, termina y recoge", kinds.length >= 29 && !unplayed.length && !dirty.length, JSON.stringify({ kinds: kinds.length, unplayed, dirty }));
   }
 
   if (part === "audio") {
@@ -226,7 +265,7 @@ try {
   check("una ganancia colapsada (master y sfx) se cura sola en pocos segundos", healed && await page.evaluate((b) => window.__umbral.audio.diag().heals > b, healBase), await page.evaluate(() => JSON.stringify(window.__umbral.audio.diag())));
   check("la cura no reconstruye el contexto", await page.evaluate(() => window.__umbral.audio.S.ctx === window.__ctxHeal));
   check("el listener de gestos temprano se desactiva con el contexto en marcha", await page.evaluate(() => window.__umbral.audio.earlyBound === false));
-  check("los sonidos frecuentes quedan pre-renderizados", await waitFn(() => window.__umbral.audio.diag().baked === 7, { timeout: 20000 }).then(() => true, () => false), String(await page.evaluate(() => window.__umbral.audio.diag().baked)));
+  check("los sonidos frecuentes y los golpes de susto quedan pre-renderizados", await waitFn(() => window.__umbral.audio.diag().baked >= 10, { timeout: 20000 }).then(() => true, () => false), String(await page.evaluate(() => window.__umbral.audio.diag().baked)));
 
   // si el navegador se niega a crear contextos (dos veces), el motor no se queda sin grafo y se recupera solo
   await page.evaluate(() => {
@@ -360,6 +399,21 @@ try {
   check("el screamer 2D se muestra durante la muerte", await waitFn(() => window.__scareSeen === true, { timeout: 60000 }).then(() => true, () => false));
   check("el grito del susto de muerte suena (pico de salida > 0,15)", await page.evaluate(() => window.__peak) > 0.15, String(await page.evaluate(() => window.__peak)));
   check("tras el susto se pierde una vida y se reaparece", await waitPhase("playing", 120000) && await page.evaluate(() => window.__umbral.sim.lives < window.__umbral.sim.diff.lives));
+
+  // la ultima vida, con el ajuste SIN CARAS
+  await page.keyboard.press("Escape");
+  await waitPhase("paused", 10000);
+  const faceless = await clickText("AJUSTES") && await clickText("SIN CARAS") && await clickText("LISTO") && await clickText("REANUDAR") && await waitPhase("playing", 10000);
+  await page.evaluate(() => {
+    window.__scareSeen = false;
+    const s = window.__umbral.sim, p = s.player, gh = s.ghosts[0];
+    s.lives = 1; p.invuln = 0;
+    gh.mode = "chase";
+    p.x = gh.x; p.z = gh.z;
+  });
+  check("sin mas vidas se llega al fin de la partida", faceless && await waitPhase("dying", 40000) && await waitPhase("gameover", 120000));
+  check("con SIN CARAS no llena la pantalla ninguna cara, ni al morir ni despues", await page.evaluate(() => !window.__scareSeen && /FIN DE LA PARTIDA/.test(document.body.innerText) && !document.querySelector(".killer")));
+  check("REINTENTAR vuelve a la ficha del mismo nivel, con sus vidas", await clickText("REINTENTAR") && await waitPhase("briefing") && await clickText("ENTRAR") && await waitPhase("playing") && await page.evaluate(() => window.__umbral.sim.lives === window.__umbral.sim.diff.lives));
 
   // flecha de la salida con la salida abierta y el jugador lejos
   await page.evaluate(() => {

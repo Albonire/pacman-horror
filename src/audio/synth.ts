@@ -73,6 +73,24 @@ export function makeDistCurve(k: number, n = 512): Float32Array<ArrayBuffer> {
   return c;
 }
 
+/** Sonoridad comun de las tomas igualadas: el tramo de 50 ms mas fuerte, sin contar los graves que un altavoz pequeno no da. */
+const EVEN = 0.1;
+
+function level(b: AudioBuffer): void {
+  const x = b.getChannelData(0), n = Math.round(b.sampleRate * 0.05), k = Math.exp((-2 * Math.PI * 220) / b.sampleRate);
+  let y = 0, z = 0, sum = 0, best = 0;
+  for (let i = 0, x0 = 0; i < x.length; i++) {
+    const y0 = y;
+    y = k * (y + x[i] - x0);
+    z = k * (z + y - y0);
+    x0 = x[i];
+    sum += z * z;
+    if ((i + 1) % n === 0 || i === x.length - 1) { best = Math.max(best, sum); sum = 0; }
+  }
+  const g = EVEN / Math.sqrt(best / n);
+  if (Number.isFinite(g)) for (let i = 0; i < x.length; i++) x[i] *= g;
+}
+
 export class Synth {
   readonly ctx: AudioContext;
   readonly master: GainNode;
@@ -539,8 +557,9 @@ export class Synth {
    * Pre-renderiza un sonido breve en un OfflineAudioContext (`variants` variantes, mono, sin limitador). Despues,
    * `playBaked` lo reproduce con 2 nodos en vez de 8 a 16. Se hace en segundo plano y de uno en uno; mientras no
    * este listo el llamador sintetiza en vivo. Las variantes se comparten entre contextos de la misma frecuencia.
+   * `even`: todas las tomas salen con la misma sonoridad (`EVEN`), aunque la receta lleve azar.
    */
-  bake(key: string, dur: number, variants: number, build: BakeBuild): void {
+  bake(key: string, dur: number, variants: number, build: BakeBuild, even = false): void {
     const rate = this.ctx.sampleRate;
     const id = `${rate}:${key}`;
     if (bakedCache.has(id) || bakeQueued.has(id) || typeof OfflineAudioContext === "undefined") return;
@@ -552,7 +571,9 @@ export class Synth {
           const off = new OfflineAudioContext(1, Math.ceil(dur * rate), rate);
           const s = new Synth(off as unknown as AudioContext, { samples: false, raw: true });
           build(s, i);
-          out.push(await off.startRendering());
+          const take = await off.startRendering();
+          if (even) level(take);
+          out.push(take);
           await new Promise((r) => setTimeout(r, 30)); // cede el hilo principal entre variantes
         }
         bakedCache.set(id, out);
@@ -566,9 +587,10 @@ export class Synth {
 
   /**
    * Reproduce una variante del sonido pre-renderizado (distinta de la anterior) con volumen `vol` y variacion de tono
-   * `rate` (1 = original). Devuelve null si aun no esta listo o hay sobrecarga: el llamador sintetiza en vivo o lo omite.
+   * `rate` (1 = original). Devuelve su ganancia, o null si aun no esta listo o hay sobrecarga: el llamador sintetiza en vivo o
+   * lo omite. `done` se llama cuando termina.
    */
-  playBaked(key: string, o: { vol: number; rate?: number; t?: number; dest?: AudioNode; send?: number }): AudioBufferSourceNode | null {
+  playBaked(key: string, o: { vol: number; rate?: number; t?: number; dest?: AudioNode; send?: number; done?: () => void }): GainNode | null {
     const list = bakedCache.get(`${this.ctx.sampleRate}:${key}`);
     if (!list || !list.length) return null;
     if (this.overloaded(o.vol)) return null;
@@ -586,8 +608,8 @@ export class Synth {
     this.made += o.send ? 3 : 2;
     src.start(o.t ?? ctx.currentTime);
     this.live++;
-    src.onended = () => { this.live--; src.disconnect(); g.disconnect(); };
-    return src;
+    src.onended = () => { this.live--; src.disconnect(); g.disconnect(); o.done?.(); };
+    return g;
   }
 
   /**
@@ -601,7 +623,7 @@ export class Synth {
     p.refDistance = ref;
     p.maxDistance = 45;
     p.rolloffFactor = rolloff;
-    this.setPannerPos(p, x, y, z, true);
+    this.setPannerPos(p, x, y, z);
     return p;
   }
 
@@ -609,14 +631,17 @@ export class Synth {
   private lastPos = new WeakMap<AudioNode, [number, number, number]>();
 
   /** Mueve una fuente. Maximo ~10 Hz y solo si se ha desplazado (una sola llamada por parametro). */
-  setPannerPos(p: PannerNode, x: number, y: number, z: number, force = false): void {
+  setPannerPos(p: PannerNode, x: number, y: number, z: number): void {
     const t = this.ctx.currentTime;
-    if (!force && t - (this.lastPan.get(p) ?? -1) < 0.1) return;
+    if (t - (this.lastPan.get(p) ?? -1) < 0.1) return;
     const prev = this.lastPos.get(p);
-    if (!force && prev && Math.abs(prev[0] - x) < 0.05 && Math.abs(prev[1] - y) < 0.05 && Math.abs(prev[2] - z) < 0.05) return;
+    if (prev && Math.abs(prev[0] - x) < 0.05 && Math.abs(prev[1] - y) < 0.05 && Math.abs(prev[2] - z) < 0.05) return;
     this.lastPan.set(p, t);
     this.lastPos.set(p, [x, y, z]);
-    if (p.positionX) {
+    if (p.positionX && !prev) {
+      // recien creada: se coloca, no se desliza. Una rampa saldria del origen del mapa, y un paso dura menos que la rampa
+      p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z;
+    } else if (p.positionX) {
       this.glide(p.positionX, x, t); this.glide(p.positionY, y, t); this.glide(p.positionZ, z, t);
     } else (p as unknown as { setPosition(x: number, y: number, z: number): void }).setPosition(x, y, z);
   }

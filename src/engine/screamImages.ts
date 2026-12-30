@@ -23,6 +23,9 @@ export function preloadScreamImages(): void {
   }
 }
 
+/** La misma imagen, para usarla en la interfaz. */
+export const screamUrl = (kind: FaceKind): string => URLS[kind];
+
 /** Imagen lista para dibujar, o null si aun no se decodifico. */
 export function screamImage(kind: FaceKind): HTMLImageElement | null {
   preloadScreamImages();

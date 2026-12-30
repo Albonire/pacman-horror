@@ -3,7 +3,7 @@ import { CAMPAIGN, type LevelDef } from "./config/campaign";
 import { DIFFICULTIES, type DifficultyDef, type DifficultyId } from "./config/difficulty";
 import { Game } from "./engine/game";
 import { unlockHaptics } from "./engine/haptics";
-import { loadProgress, loadSettings, saveProgress, saveSettings, type Progress, type Settings } from "./engine/settings";
+import { loadProgress, loadSettings, saveProgress, saveSettings, showsFaces, type Progress, type Settings } from "./engine/settings";
 import type { Phase, RunMode, RunSummary } from "./engine/types";
 import { HudController } from "./ui/hudController";
 import { HudView } from "./ui/Hud";
@@ -338,7 +338,7 @@ export default function App() {
       )}
 
       {phase === "gameover" && (
-        <GameOverScreen s={summary} onRetry={() => { void game()?.restartLevel(); }} onMenu={backToMenu} />
+        <GameOverScreen s={summary} face={showsFaces(settings.scares)} onRetry={() => { void game()?.restartLevel(); }} onMenu={backToMenu} />
       )}
       {phase === "levelclear" && outroDone && summary.mode !== "campaign" && (
         <PactScreen s={summary} onPick={(id) => { void game()?.nextLevel(id); }} onMenu={backToMenu} />
