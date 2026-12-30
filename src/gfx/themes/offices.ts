@@ -1,9 +1,9 @@
 // Tema "Oficinas amarillas" (Backrooms Nivel 0): papel tapiz mostaza, moqueta humeda y techo acustico.
 
-import { fbmField, voronoiField, smoothstep, hash2 } from "../noise";
+import { crackField, fbmField, hash2, smoothstep } from "../noise";
 import { Surface, blendPx, shadePx, type Rgb, type TexSet } from "../texkit";
 
-export const WALL_W = 512;
+export const WALL_W = 1024;
 export const WALL_H_PX = 720;
 
 export function officesWall(): TexSet {
@@ -45,20 +45,20 @@ export function officesWall(): TexSet {
     ctx.restore();
   });
 
-  // zocalo
-  const bb = 58;
-  S.color.fillStyle = "rgb(72,50,30)"; S.color.fillRect(0, H - bb, W, bb);
-  S.color.fillStyle = "rgb(116,84,52)"; S.color.fillRect(0, H - bb, W, 4);
-  S.color.fillStyle = "rgb(36,24,14)"; S.color.fillRect(0, H - 9, W, 9);
-  S.height.fillStyle = "rgb(190,190,190)"; S.height.fillRect(0, H - bb, W, bb);
-  S.height.fillStyle = "rgb(250,250,250)"; S.height.fillRect(0, H - bb, W, 5);
-  S.height.fillStyle = "rgb(120,120,120)"; S.height.fillRect(0, H - 9, W, 9);
+  // zocalo moldurado: canto, bisel, cuerpo y sombra contra el suelo
+  const bb = 60;
+  for (const [y0, h, c, g] of [[0, 4, "rgb(126,92,58)", 250], [4, 7, "rgb(88,62,38)", 214], [11, 3, "rgb(40,26,15)", 120], [14, 37, "rgb(74,51,31)", 192], [51, 9, "rgb(30,20,12)", 110]] as const) {
+    S.color.fillStyle = c; S.color.fillRect(0, H - bb + y0, W, h);
+    S.height.fillStyle = `rgb(${g},${g},${g})`; S.height.fillRect(0, H - bb + y0, W, h);
+  }
 
-  const stain = fbmField(W, H, 3, 4, 5, 11);
-  const streakF = fbmField(W, H, 46, 2, 3, 23);
-  const peelF = fbmField(W, H, 5, 7, 5, 37);
-  const moldF = fbmField(W, H, 14, 18, 4, 41);
-  const wetF = fbmField(W, H, 6, 8, 4, 53);
+  const stain = fbmField(W, H, 6, 4, 6, 11);
+  const streakF = fbmField(W, H, 92, 2, 3, 23);
+  const peelF = fbmField(W, H, 9, 7, 6, 37);
+  const moldF = fbmField(W, H, 28, 18, 4, 41);
+  const wetF = fbmField(W, H, 12, 8, 4, 53);
+  const scratch = fbmField(W, H, 10, 90, 3, 57);
+  const cracks = crackField(W, H, 14, 10, 59, 0.8, 0.05);
 
   S.pass((i, x, y, d, hg, rg) => {
     const v = y / H;
@@ -67,11 +67,11 @@ export function officesWall(): TexSet {
     const grain = (hash2(x, y, 5) - 0.5) * 9;
     d[i * 4] += grain; d[i * 4 + 1] += grain; d[i * 4 + 2] += grain * 0.8;
 
-    // mancha de humedad grande + oscurecimiento inferior
-    const st = smoothstep(0.46, 0.7, stain[i]);
+    // mancha de humedad grande, con su cerco, y oscurecimiento inferior
+    const s = stain[i], st = smoothstep(0.46, 0.7, s), ring = smoothstep(0.505, 0.53, s) - smoothstep(0.53, 0.57, s);
     const lowFactor = smoothstep(0.55, 1, v) * 0.5;
-    shadePx(d, i, 1 - st * 0.28 - lowFactor * 0.16);
-    blendPx(d, i, 96, 70, 30, st * 0.22);
+    shadePx(d, i, 1 - st * 0.28 - lowFactor * 0.16 - ring * 0.14);
+    blendPx(d, i, 96, 70, 30, st * 0.22 + ring * 0.2);
 
     // chorreones desde el techo
     const sk = smoothstep(0.58, 0.72, streakF[i]) * smoothstep(0.75, 0.0, v) * 0.9;
@@ -79,21 +79,27 @@ export function officesWall(): TexSet {
     rg[i] -= sk * 0.2;
 
     if (!inBoard) {
-      // papel desprendido que deja ver el yeso
-      const pe = smoothstep(0.64, 0.665, peelF[i]);
-      const rim = smoothstep(0.64, 0.655, peelF[i]) - smoothstep(0.665, 0.7, peelF[i]);
+      // empalme de los rollos de papel
+      const seam = x % 256;
+      if (seam < 2) { shadePx(d, i, seam < 1 ? 0.72 : 1.1); hg[i] -= seam < 1 ? 0.1 : -0.04; }
+      // papel desprendido: labio claro enrollado y, debajo, yeso cuarteado
+      const p = peelF[i], pe = smoothstep(0.622, 0.632, p), rim = smoothstep(0.604, 0.62, p) - smoothstep(0.62, 0.632, p);
       if (pe > 0) {
-        const tone = 150 + (hash2(x >> 1, y >> 1, 9) - 0.5) * 30;
-        blendPx(d, i, tone, tone - 8, tone - 28, pe * 0.96);
-        hg[i] -= 0.1 * pe;
+        const tone = (118 + (hash2(x >> 1, y >> 1, 9) - 0.5) * 22) * (0.92 + moldF[i] * 0.2);
+        blendPx(d, i, tone, tone * 0.93, tone * 0.78, pe * 0.96);
+        shadePx(d, i, 1 - cracks[i] * 0.55 * pe);
+        hg[i] -= (0.17 + cracks[i] * 0.16) * pe;
         rg[i] = 0.95;
       }
-      if (rim > 0) { shadePx(d, i, 1 - rim * 0.22); hg[i] += rim * 0.06; }
+      if (rim > 0) { blendPx(d, i, 206, 190, 140, rim * 0.6 * (0.25 + 0.75 * smoothstep(0.42, 0.6, moldF[i]))); hg[i] += rim * 0.12; }
+    } else {
+      // rozaduras claras en la madera
+      blendPx(d, i, 138, 108, 74, smoothstep(0.68, 0.8, scratch[i]) * 0.4);
     }
 
     // moho en la parte baja
     const mo = smoothstep(0.62, 0.74, moldF[i]) * smoothstep(0.45, 0.95, v);
-    blendPx(d, i, 58, 74, 46, mo * 0.55);
+    blendPx(d, i, 50, 62, 40, mo * 0.6);
 
     // zonas humedas y brillantes
     const wet = smoothstep(0.7, 0.8, wetF[i]) * smoothstep(0.5, 1, v);
@@ -104,81 +110,83 @@ export function officesWall(): TexSet {
     shadePx(d, i, 0.82 + 0.18 * smoothstep(0, 0.07, v));
     hg[i] += (hash2(x, y, 3) - 0.5) * 0.03;
   });
-  return S.build(1.5);
+  return S.build(1.5, { cavity: 0.8, top: 0.7 });
 }
 
-const CARPET_N = 512;
-
 export function officesFloor(): TexSet {
-  const N = CARPET_N;
+  const N = 1024, T = 128;
   const S = new Surface(N, N, [138, 114, 52], 0.5, 0.96);
-  const stain = fbmField(N, N, 3, 3, 5, 61);
-  const tuft = fbmField(N, N, 64, 64, 2, 67);
-  const burn = fbmField(N, N, 9, 9, 3, 71);
+  const stain = fbmField(N, N, 3, 3, 6, 61);
+  const tuft = fbmField(N, N, 128, 128, 2, 67);
+  const burn = fbmField(N, N, 9, 9, 4, 71);
 
   S.pass((i, x, y, d, hg, rg) => {
-    const tx = Math.floor(x / 64), ty = Math.floor(y / 64);
-    const tile = 0.94 + hash2(tx, ty, 17) * 0.1;
-    const fiber = (hash2(x, y, 1) - 0.5) * 22 + (tuft[i] - 0.5) * 26;
+    const tx = Math.floor(x / T), ty = Math.floor(y / T), turn = (tx + ty) % 2;
+    const tile = 0.93 + hash2(tx, ty, 17) * 0.12;
+    // bucle cosido en filas, girado un cuarto de vuelta en cada loseta
+    const rib = Math.sin(((turn ? x : y) / 8) * Math.PI * 2) * 0.5 + 0.5;
+    const fiber = (hash2(x, y, 1) - 0.5) * 18 + (tuft[i] - 0.5) * 34 + (rib - 0.5) * 12;
     d[i * 4] = d[i * 4] * tile + fiber;
     d[i * 4 + 1] = d[i * 4 + 1] * tile + fiber * 0.92;
     d[i * 4 + 2] = d[i * 4 + 2] * tile + fiber * 0.7;
-    hg[i] = 0.5 + (hash2(x, y, 2) - 0.5) * 0.28 + (tuft[i] - 0.5) * 0.22;
+    hg[i] = 0.46 + (hash2(x, y, 2) - 0.5) * 0.16 + (tuft[i] - 0.5) * 0.3 + rib * 0.1;
     // juntas de losetas de moqueta
-    const mx = Math.min(x % 64, 63 - (x % 64)), my = Math.min(y % 64, 63 - (y % 64));
-    const seam = 1 - smoothstep(0, 2.2, Math.min(mx, my));
-    shadePx(d, i, 1 - seam * 0.14);
-    hg[i] -= seam * 0.1;
-    // manchas de humedad (mas oscuras y brillantes)
-    const st = smoothstep(0.5, 0.68, stain[i]);
-    shadePx(d, i, 1 - st * 0.42);
+    const mx = Math.min(x % T, T - 1 - (x % T)), my = Math.min(y % T, T - 1 - (y % T));
+    const seam = 1 - smoothstep(0, 3, Math.min(mx, my));
+    shadePx(d, i, 1 - seam * 0.2);
+    hg[i] -= seam * 0.16;
+    // manchas de humedad (mas oscuras y brillantes) con cerco
+    const s = stain[i], st = smoothstep(0.5, 0.66, s), ring = smoothstep(0.49, 0.51, s) - smoothstep(0.51, 0.54, s);
+    shadePx(d, i, 1 - st * 0.42 - ring * 0.16);
     blendPx(d, i, 70, 56, 28, st * 0.3);
     rg[i] = 0.96 - st * 0.4;
-    // quemaduras / mugre localizada
-    const bu = smoothstep(0.72, 0.8, burn[i]);
-    shadePx(d, i, 1 - bu * 0.5);
+    // quemaduras y mugre localizada
+    const bu = smoothstep(0.7, 0.77, burn[i]);
+    shadePx(d, i, 1 - bu * 0.6);
+    hg[i] -= bu * 0.12;
   });
-  return S.build(2.2);
+  return S.build(2.2, { cavity: 0.6 });
 }
 
 export function officesCeiling(): TexSet {
-  const N = CARPET_N;
+  const N = 512;
   const S = new Surface(N, N, [184, 176, 150], 0.5, 0.95);
   const stain = fbmField(N, N, 3, 3, 5, 83);
-  const cracks = voronoiField(N, N, 7, 7, 91);
+  const torn = fbmField(N, N, 14, 14, 4, 87);
+  const cracks = crackField(N, N, 7, 7, 91, 0.5, 0.05);
   const t = 64; // 8 losetas por lado
 
   S.pass((i, x, y, d, hg, rg) => {
-    const tx = Math.floor(x / t), ty = Math.floor(y / t);
-    const missing = hash2(tx, ty, 29) < 0.045;
-    const mx = Math.min(x % t, t - 1 - (x % t)), my = Math.min(y % t, t - 1 - (y % t));
-    const edge = Math.min(mx, my);
-    const isBar = edge < 2.6;
+    const tx = Math.floor(x / t), ty = Math.floor(y / t), lx = x % t, ly = y % t, h = hash2(tx, ty, 29);
+    const edge = Math.min(lx, t - 1 - lx, ly, t - 1 - ly), isBar = edge < 2.2;
+    // alguna loseta falta y otra esta rota en diagonal, con el borde comido
+    const gone = h < 0.05 ? 1 : h > 0.95 ? smoothstep(-1, 1.5, lx + ly - t * 0.95 + (torn[i] - 0.5) * 34) : 0;
     const n = (hash2(x, y, 4) - 0.5) * 14;
     d[i * 4] += n; d[i * 4 + 1] += n; d[i * 4 + 2] += n * 0.9;
-    hg[i] = 0.5 + (hash2(x, y, 6) - 0.5) * 0.12;
-    // agujeros del panel acustico
-    if (!isBar && hash2(x >> 1, y >> 1, 13) > 0.972) { shadePx(d, i, 0.6); hg[i] -= 0.25; }
-    // fisuras
-    const cr = 1 - smoothstep(0.0, 0.035, cracks.f2[i] - cracks.f1[i]);
-    if (!isBar) { shadePx(d, i, 1 - cr * 0.3); hg[i] -= cr * 0.1; }
+    // la loseta se comba un poco
+    hg[i] = 0.5 + (hash2(x, y, 6) - 0.5) * 0.1 - (edge < 6 ? (6 - edge) * 0.018 : 0);
+    if (!isBar) {
+      if (hash2(x >> 1, y >> 1, 13) > 0.968) { shadePx(d, i, 0.6); hg[i] -= 0.22; } // agujeros del panel acustico
+      shadePx(d, i, 1 - cracks[i] * 0.42); hg[i] -= cracks[i] * 0.12;
+    }
     // manchas de agua con borde marcado
-    const sv = stain[i];
-    const ring = smoothstep(0.55, 0.6, sv) - smoothstep(0.6, 0.64, sv);
-    const fill = smoothstep(0.6, 0.7, sv);
-    blendPx(d, i, 120, 92, 44, fill * 0.35 + ring * 0.45);
+    const sv = stain[i], ring = smoothstep(0.55, 0.585, sv) - smoothstep(0.585, 0.63, sv);
+    blendPx(d, i, 120, 92, 44, smoothstep(0.58, 0.7, sv) * 0.36 + ring * 0.5);
+    if (gone > 0 && !isBar) {
+      // falso techo abierto: oscuro, con la sombra del perfil y algo de lana de roca en el fondo
+      const w = 0.5 + torn[i], deep = Math.min(1, edge / 14);
+      blendPx(d, i, 30 * w * deep, 25 * w * deep, 17 * w * deep, gone);
+      hg[i] += (0.12 + torn[i] * 0.1 - hg[i]) * gone;
+    }
     // perfil metalico en T
     if (isBar) {
-      d[i * 4] = 204; d[i * 4 + 1] = 200; d[i * 4 + 2] = 188;
-      hg[i] = 0.72; rg[i] = 0.5;
-    }
-    if (missing && !isBar) {
-      d[i * 4] = 18; d[i * 4 + 1] = 15; d[i * 4 + 2] = 10;
-      hg[i] = 0.1;
-      shadePx(d, i, 1);
+      const k = 0.92 + torn[i] * 0.16;
+      d[i * 4] = 198 * k; d[i * 4 + 1] = 192 * k; d[i * 4 + 2] = 176 * k;
+      blendPx(d, i, 116, 70, 34, smoothstep(0.6, 0.72, torn[i]) * 0.7);
+      hg[i] = 0.74; rg[i] = 0.5;
     }
   });
-  return S.build(2.4);
+  return S.build(2.4, { cavity: 0.8 });
 }
 
 export const OFFICES_COLORS: { fog: Rgb } = { fog: [18, 15, 6] };

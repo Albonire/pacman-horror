@@ -50,11 +50,27 @@ describe("racha de nodos", () => {
   it("espera mientras el jugador esta escondido y se pierde al morir", () => {
     const sim = make(); quiet(sim);
     for (let i = 0; i < 5; i++) feed(sim);
+    sim.dotGrid.fill(0); // sin nodos al alcance: aqui solo importa el reloj de la racha
     sim.hidden = sim.hideSpots[0];
     for (let i = 0; i < 600; i++) sim.update(DT, NO_INPUT);
     expect(sim.streak).toBe(5);
     sim.respawnPlayer();
     expect(sim.streak).toBe(0);
+  });
+});
+
+describe("nodos ante un escondite", () => {
+  it("al entrar se come el que queda delante de la puerta, que si no taparia la vista", () => {
+    for (let level = 0; level < CAMPAIGN.length; level++) {
+      const sim = make(level); quiet(sim);
+      for (const h of sim.hideSpots) {
+        const i = h.cell[1] * sim.maze.W + h.cell[0];
+        sim.dotGrid[i] = 1;
+        sim.hidden = h;
+        sim.update(DT, NO_INPUT);
+        expect(sim.dotGrid[i], `nivel ${level}, ${h.kind} en ${h.cell}`).toBe(0);
+      }
+    }
   });
 });
 

@@ -38,9 +38,12 @@ export const GHOST_HEAR_RADIUS = 9; // celdas (distancia BFS)
 export const LOOK_BACK_ANGLE = (150 * Math.PI) / 180;
 
 // ---------------- Mecanicas ----------------
-export const DOT_EAT_RANGE = 0.78;
-export const PELLET_EAT_RANGE = 0.95;
-export const FRUIT_EAT_RANGE = 0.95;
+/**
+ * Alcance para recoger lo que hay en el centro de una celda (nodos, poder, fruta, pilas). Pegado a la esquina interior el
+ * cuerpo pasa a (CELL / 2 - PLAYER_RADIUS) * raiz de 2 = 1,05 del centro: con menos, se cruza la celda sin recogerlo.
+ * Por debajo de media celda (1,2) nunca alcanza la de al lado.
+ */
+export const PICKUP_RANGE = 1.1;
 export const EXTRA_LIFE_SCORE = 10000;
 export const RESPAWN_GRACE = 5; // segundos sin fantasmas activos tras reaparecer
 export const INVULN_TIME = 2.0;

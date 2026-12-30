@@ -3,11 +3,23 @@
 import * as THREE from "three";
 
 export interface TexSet {
-  map: THREE.CanvasTexture;
-  normal: THREE.CanvasTexture;
-  rough: THREE.CanvasTexture;
+  /** Color. Si se hornea relieve, el alfa lleva la altura: en calidad baja se lee de ahi (ver `surfaceMaterial`). */
+  readonly map: THREE.Texture;
+  /** Normal y rugosidad se generan la primera vez que se piden; en calidad baja no se piden nunca. */
+  readonly normal: THREE.Texture;
+  readonly rough: THREE.Texture;
   /** Mapa emisivo opcional (neones, venas brillantes, estrellas). */
-  emissive?: THREE.CanvasTexture;
+  readonly emissive?: THREE.Texture;
+  /** Las que ya existen: para ajustarlas o liberarlas sin generar las que faltan. */
+  readonly live: readonly THREE.Texture[];
+}
+
+/** Sombreado que se hornea en el color a partir de la altura. */
+export interface Relief {
+  /** Oscurece huecos (juntas, grietas, desconchones) y aclara salientes. */
+  cavity: number;
+  /** Luz que cae desde arriba: solo en paredes, donde "arriba" significa algo. */
+  top?: number;
 }
 
 export function makeCanvas(w: number, h: number): { c: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
@@ -22,13 +34,55 @@ let anisotropy = 8;
 export function setAnisotropy(n: number): void { anisotropy = n; }
 
 export function toTexture(c: HTMLCanvasElement, srgb: boolean, repeat = true): THREE.CanvasTexture {
-  const t = new THREE.CanvasTexture(c);
+  return setup(new THREE.CanvasTexture(c), srgb, repeat);
+}
+
+function setup<T extends THREE.Texture>(t: T, srgb: boolean, repeat: boolean): T {
   if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   t.anisotropy = anisotropy;
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
   return t;
+}
+
+/** Textura de color a partir de bytes RGBA sin premultiplicar, con la primera fila arriba. */
+export function dataTexture(d: Uint8Array, w: number, h: number, repeat = false): THREE.DataTexture {
+  const t = setup(new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.UnsignedByteType), true, repeat);
+  t.flipY = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Media en una ventana de lado 2r + 1, con envoltura. */
+function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), k = 1 / (2 * r + 1);
+  for (let y = 0; y < h; y++) {
+    const o = y * w;
+    let s = 0;
+    for (let x = -r; x <= r; x++) s += src[o + ((x + w) % w)];
+    for (let x = 0; x < w; x++) { tmp[o + x] = s * k; s += src[o + ((x + r + 1) % w)] - src[o + ((x - r + w) % w)]; }
+  }
+  const sum = new Float32Array(w);
+  for (let y = -r; y <= r; y++) { const o = ((y + h) % h) * w; for (let x = 0; x < w; x++) sum[x] += tmp[o + x]; }
+  for (let y = 0; y < h; y++) {
+    const o = y * w, a = ((y + r + 1) % h) * w, b = ((y - r + h) % h) * w;
+    for (let x = 0; x < w; x++) { out[o + x] = sum[x] * k; sum[x] += tmp[a + x] - tmp[b + x]; }
+  }
+  return out;
+}
+
+function bakeRelief(d: Uint8ClampedArray, hgt: Float32Array, w: number, h: number, { cavity, top = 0 }: Relief): void {
+  const near = boxBlur(hgt, w, h, 2), wide = boxBlur(near, w, h, 8);
+  for (let y = 0; y < h; y++) {
+    const up = (y > 0 ? y - 1 : y) * w, down = (y < h - 1 ? y + 1 : y) * w;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, c = (hgt[i] - near[i]) * 0.9 + (near[i] - wide[i]) * 1.5;
+      const k = 1 + Math.max(-0.62, Math.min(0.3, c * cavity * 1.6)) + Math.max(-0.35, Math.min(0.35, (hgt[down + x] - hgt[up + x]) * top));
+      d[i * 4] *= k; d[i * 4 + 1] *= k; d[i * 4 + 2] *= k;
+    }
+  }
 }
 
 export type Rgb = [number, number, number];
@@ -49,7 +103,6 @@ export class Surface {
   readonly color: CanvasRenderingContext2D;
   readonly height: CanvasRenderingContext2D;
   private colorC: HTMLCanvasElement;
-  private heightC: HTMLCanvasElement;
   rough: Float32Array;
   private emitC: HTMLCanvasElement | null = null;
   private emitCtx: CanvasRenderingContext2D | null = null;
@@ -68,7 +121,7 @@ export class Surface {
     this.w = w; this.h = h;
     const a = makeCanvas(w, h), b = makeCanvas(w, h);
     this.colorC = a.c; this.color = a.ctx;
-    this.heightC = b.c; this.height = b.ctx;
+    this.height = b.ctx;
     this.color.fillStyle = css(base); this.color.fillRect(0, 0, w, h);
     const g = Math.round(baseHeight * 255);
     this.height.fillStyle = `rgb(${g},${g},${g})`; this.height.fillRect(0, 0, w, h);
@@ -101,25 +154,37 @@ export class Surface {
     this.height.putImageData(out, 0, 0);
   }
 
+  private heights(): Float32Array {
+    const d = this.height.getImageData(0, 0, this.w, this.h).data, out = new Float32Array(this.w * this.h);
+    for (let i = 0; i < out.length; i++) out[i] = d[i * 4] / 255;
+    return out;
+  }
+
+  /** Color con el sombreado horneado y la altura en el alfa. Va como datos: un canvas perderia color al premultiplicar. */
+  private colorTexture(relief?: Relief): THREE.Texture {
+    if (!relief) return toTexture(this.colorC, true);
+    const { w, h } = this, hgt = this.heights(), d = this.color.getImageData(0, 0, w, h).data;
+    bakeRelief(d, hgt, w, h, relief);
+    for (let i = 0; i < hgt.length; i++) d[i * 4 + 3] = hgt[i] * 255 + 0.5;
+    return dataTexture(new Uint8Array(d.buffer), w, h, true);
+  }
+
   /** Genera el mapa normal (tangente) desde la altura, con envoltura. */
   private normalCanvas(strength: number): HTMLCanvasElement {
-    const { w, h } = this;
-    const himg = this.height.getImageData(0, 0, w, h).data;
+    const { w, h } = this, H = this.heights();
     const { c, ctx } = makeCanvas(w, h);
     const out = ctx.createImageData(w, h);
-    const H = (x: number, y: number) => himg[(((y + h) % h) * w + ((x + w) % w)) * 4] / 255;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const dx = (H(x + 1, y) - H(x - 1, y)) * strength;
-      const dy = (H(x, y + 1) - H(x, y - 1)) * strength;
-      // v de textura crece hacia arriba, y del canvas hacia abajo: se invierte dy
-      let nx = -dx, ny = dy, nz = 1;
-      const l = Math.hypot(nx, ny, nz);
-      nx /= l; ny /= l; nz /= l;
-      const o = (y * w + x) * 4;
-      out.data[o] = (nx * 0.5 + 0.5) * 255;
-      out.data[o + 1] = (ny * 0.5 + 0.5) * 255;
-      out.data[o + 2] = (nz * 0.5 + 0.5) * 255;
-      out.data[o + 3] = 255;
+    for (let y = 0; y < h; y++) {
+      const row = y * w, up = ((y + h - 1) % h) * w, down = ((y + 1) % h) * w;
+      for (let x = 0; x < w; x++) {
+        // v de textura crece hacia arriba, y del canvas hacia abajo: se invierte dy
+        const nx = -(H[row + ((x + 1) % w)] - H[row + ((x + w - 1) % w)]) * strength, ny = (H[down + x] - H[up + x]) * strength;
+        const k = 127.5 / Math.sqrt(nx * nx + ny * ny + 1), o = (row + x) * 4;
+        out.data[o] = nx * k + 127.5;
+        out.data[o + 1] = ny * k + 127.5;
+        out.data[o + 2] = k + 127.5;
+        out.data[o + 3] = 255;
+      }
     }
     ctx.putImageData(out, 0, 0);
     return c;
@@ -137,23 +202,23 @@ export class Surface {
     return c;
   }
 
-  build(normalStrength = 3): TexSet {
+  build(normalStrength = 3, relief?: Relief): TexSet {
+    const live: THREE.Texture[] = [];
+    const keep = (t: THREE.Texture) => { live.push(t); return t; };
+    const bump = () => keep(toTexture(this.normalCanvas(normalStrength), false)), gloss = () => keep(toTexture(this.roughCanvas(), false));
+    let normal: THREE.Texture | undefined, rough: THREE.Texture | undefined;
     return {
-      map: toTexture(this.colorC, true),
-      normal: toTexture(this.normalCanvas(normalStrength), false),
-      rough: toTexture(this.roughCanvas(), false),
-      emissive: this.emitC ? toTexture(this.emitC, true) : undefined,
+      map: keep(this.colorTexture(relief)),
+      emissive: this.emitC ? keep(toTexture(this.emitC, true)) : undefined,
+      get normal() { return (normal ??= bump()); },
+      get rough() { return (rough ??= gloss()); },
+      live,
     };
   }
-
-  /** Solo para depuracion: lienzo de color. */
-  get colorCanvas(): HTMLCanvasElement { return this.colorC; }
-  get heightCanvas(): HTMLCanvasElement { return this.heightC; }
 }
 
 export function disposeTexSet(t: TexSet | undefined): void {
-  if (!t) return;
-  t.map.dispose(); t.normal.dispose(); t.rough.dispose(); t.emissive?.dispose();
+  for (const x of t?.live ?? []) x.dispose();
 }
 
 /** Mezcla un color hacia otro por t (0..1) en el buffer rgba en la posicion i*4. */

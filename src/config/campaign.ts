@@ -2,6 +2,12 @@
 
 export type ThemeId = "offices" | "pool" | "arcade" | "boiler" | "ward" | "stomach";
 
+/** Lo que aparece a mitad de nivel. */
+export type FruitKind = "eye" | "strawberry" | "cherry" | "apple" | "melon" | "key";
+export const FRUIT_NAMES: Record<FruitKind, string> = {
+  eye: "OJO", strawberry: "FRESA CON DIENTES", cherry: "CEREZA PODRIDA", apple: "MANZANA PODRIDA", melon: "MELÓN PODRIDO", key: "LLAVE",
+};
+
 export interface LevelDef {
   id: number;
   name: string;
@@ -24,7 +30,7 @@ export interface LevelDef {
   releaseTimes: [number, number, number, number];
   /** Puntos comidos tras los cuales despierta cada fantasma. */
   releaseDots: [number, number, number, number];
-  fruitName: string;
+  fruit: FruitKind;
 }
 
 export const CAMPAIGN: LevelDef[] = [
@@ -39,7 +45,7 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 2, ghostSpeed: 0.95, frightTime: 10,
     waves: [10, 12, 10, 14, 8, 16, 6, Infinity],
     releaseTimes: [0, 14, 30, 48], releaseDots: [0, 14, 40, 70],
-    fruitName: "OJO",
+    fruit: "eye",
   },
   {
     id: 1,
@@ -52,7 +58,7 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 3, ghostSpeed: 1.0, frightTime: 9,
     waves: [10, 14, 9, 15, 8, 17, 6, Infinity],
     releaseTimes: [0, 12, 26, 42], releaseDots: [0, 12, 34, 60],
-    fruitName: "OJO",
+    fruit: "strawberry",
   },
   {
     id: 2,
@@ -65,7 +71,7 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 4, ghostSpeed: 1.04, frightTime: 8,
     waves: [9, 14, 9, 16, 8, 18, 6, Infinity],
     releaseTimes: [0, 11, 24, 38], releaseDots: [0, 11, 30, 52],
-    fruitName: "CEREZA PODRIDA",
+    fruit: "cherry",
   },
   {
     id: 3,
@@ -78,7 +84,7 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 4, ghostSpeed: 1.08, frightTime: 7,
     waves: [9, 16, 8, 18, 7, 20, 5, Infinity],
     releaseTimes: [0, 10, 22, 34], releaseDots: [0, 10, 26, 46],
-    fruitName: "MANZANA PODRIDA",
+    fruit: "apple",
   },
   {
     id: 4,
@@ -91,7 +97,7 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 4, ghostSpeed: 1.12, frightTime: 6,
     waves: [8, 18, 8, 20, 6, 22, 5, Infinity],
     releaseTimes: [0, 10, 20, 32], releaseDots: [0, 10, 24, 42],
-    fruitName: "MELÓN PODRIDO",
+    fruit: "melon",
   },
   {
     id: 5,
@@ -104,6 +110,6 @@ export const CAMPAIGN: LevelDef[] = [
     ghosts: 4, ghostSpeed: 1.16, frightTime: 5,
     waves: [8, 20, 7, 22, 6, 24, 5, Infinity],
     releaseTimes: [0, 9, 18, 28], releaseDots: [0, 12, 28, 46],
-    fruitName: "LLAVE",
+    fruit: "key",
   },
 ];

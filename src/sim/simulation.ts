@@ -14,7 +14,7 @@ import { blockedBySteam, chaseTarget, isAlerted, noticePlayer } from "./hunt";
 import { generateLayout, type HideSpotKind, type LevelLayout } from "./layout";
 import { DIRS, Maze, UNREACHABLE, type Cell } from "./maze";
 import { PlayerSim, type PlayerInput } from "./player";
-import { mulberry32, type Rng } from "./rng";
+import { mulberry32, shuffle, type Rng } from "./rng";
 import { Trail } from "./trail";
 
 export type SimState = "playing" | "caught" | "complete";
@@ -1199,7 +1199,7 @@ export class Simulation {
   private checkBatteries(): void {
     const p = this.player;
     for (const b of this.batteries) {
-      if (b.taken || Math.hypot(b.x - p.x, b.z - p.z) > 0.95) continue;
+      if (b.taken || Math.hypot(b.x - p.x, b.z - p.z) > K.PICKUP_RANGE) continue;
       b.taken = true;
       p.battery = Math.min(K.BATTERY_MAX, p.battery + BATTERY_GAIN);
       p.batteryLocked = false;
@@ -1554,7 +1554,7 @@ export class Simulation {
       const i = y * W + x;
       if (!this.dotGrid[i]) continue;
       const w = this.maze.cellToWorld(x, y);
-      if (Math.hypot(w.x - p.x, w.z - p.z) > K.DOT_EAT_RANGE) continue;
+      if (Math.hypot(w.x - p.x, w.z - p.z) > K.PICKUP_RANGE) continue;
       this.dotGrid[i] = 0;
       this.dotsEaten++;
       const points = K.SCORE.dot * this.bumpStreak();
@@ -1573,7 +1573,7 @@ export class Simulation {
     const p = this.player;
     for (const pl of this.pellets) {
       if (pl.eaten) continue;
-      if (Math.hypot(pl.x - p.x, pl.z - p.z) > K.PELLET_EAT_RANGE) continue;
+      if (Math.hypot(pl.x - p.x, pl.z - p.z) > K.PICKUP_RANGE) continue;
       pl.eaten = true;
       this.stats.pellets++;
       this.activatePower();
@@ -1613,7 +1613,7 @@ export class Simulation {
     if (!this.fruit.active) return;
     this.fruit.timer -= dt;
     const p = this.player;
-    if (Math.hypot(this.fruit.x - p.x, this.fruit.z - p.z) <= K.FRUIT_EAT_RANGE) {
+    if (Math.hypot(this.fruit.x - p.x, this.fruit.z - p.z) <= K.PICKUP_RANGE) {
       this.fruit.active = false;
       this.stats.fruitEaten++;
       const base = K.SCORE.fruitBase * (this.level.id + 1);
@@ -1851,7 +1851,8 @@ export class Simulation {
 
   /**
    * Geometria no euclidiana: intercambia un pasillo y un muro detras del jugador cuando gira 180 grados,
-   * garantizando que el laberinto siga 100 % conexo y todos los nodos sean alcanzables.
+   * garantizando que el laberinto siga 100 % conexo y todos los nodos sean alcanzables. Solo se cierra por donde ya se ha
+   * comido: un nodo no cambia nunca de sitio, porque en un pasillo ya limpio pareceria que ha vuelto a salir.
    */
   tryMazeShift(ignoreViewCone = false): { closed: Cell; opened: Cell } | null {
     const { W, H } = this.maze;
@@ -1906,11 +1907,11 @@ export class Simulation {
       return this.colliders.some((c) => w.x + r > c.minX && w.x - r < c.maxX && w.z + r > c.minZ && w.z - r < c.maxZ);
     };
 
-    const closeCandidates: { x: number; y: number; hasDot: boolean }[] = [];
+    const closeCandidates: { x: number; y: number }[] = [];
     for (let y = 1; y < H - 1; y++) {
       if (y === this.maze.tunnelRow) continue;
       for (let x = 1; x < W - 1; x++) {
-        if (this.maze.ch(x, y) !== ".") continue;
+        if (this.maze.ch(x, y) !== "." || this.dotGrid[y * W + x]) continue;
         if (protectedWalk.has(y * W + x)) continue;
         const distP = Math.hypot(x - px, y - py);
         if (distP < 2.1 || distP > 9.5) continue;
@@ -1921,14 +1922,12 @@ export class Simulation {
         }
         if (this.maze.degree(x, y) < 2) continue;
         if (hasNearbyCollider(x, y)) continue;
-        closeCandidates.push({ x, y, hasDot: this.dotGrid[y * W + x] === 1 });
+        closeCandidates.push({ x, y });
       }
     }
 
-    // Prioriza cerrar celdas cuyo punto ya fue comido
-    closeCandidates.sort((a, b) => Number(a.hasDot) - Number(b.hasDot));
-
-    for (const c of closeCandidates) {
+    // al azar: en orden de barrido cambiaria siempre el lado de arriba del mapa
+    for (const c of shuffle(this.envRng, closeCandidates)) {
       // Busca un muro interior cercano detras del jugador que pueda abrirse como pasillo alternativo
       for (let oy = Math.max(1, c.y - 3); oy <= Math.min(H - 2, c.y + 3); oy++) {
         if (oy === this.maze.tunnelRow) continue;
@@ -1964,10 +1963,6 @@ export class Simulation {
           }
 
           if (valid) {
-            if (c.hasDot) {
-              this.dotGrid[c.y * W + c.x] = 0;
-              this.dotGrid[oy * W + ox] = 1;
-            }
             this.shiftCount++;
             // un punto de patrulla no puede quedarse dentro del muro nuevo: la ruta hacia el seria inalcanzable
             this.patrolWaypoints = this.patrolWaypoints.map((q) => this.maze.nearestWalkable(q));

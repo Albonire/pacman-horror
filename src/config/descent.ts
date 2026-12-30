@@ -90,7 +90,7 @@ export function descentLevel(seed: number, depth: number): LevelDef {
     waves: [Math.max(5, 20 - 1.8 * n), 8 + n, Math.max(5, 15 - 1.2 * n), 11 + n, Math.max(5, 12 - n), 15 + n, 7, Infinity],
     releaseTimes: [0, Math.max(5, 18 - 1.5 * n), Math.max(9, 28 - 2 * n), Math.max(13, 40 - 2.5 * n)],
     releaseDots: [0, 16, 32, 50],
-    fruitName: base.fruitName,
+    fruit: base.fruit,
   };
 }
 

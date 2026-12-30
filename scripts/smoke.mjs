@@ -172,6 +172,30 @@ try {
   const lightOff = await page.evaluate(() => window.__umbral.sim.player.lightOn === false);
   await page.keyboard.press("KeyF");
   check("F apaga y enciende la linterna", lightOff);
+
+  // nodos: se comen dos de cada tres, el laberinto cambia varias veces y lo dibujado (leido de la malla) es lo que queda
+  const nodes = await page.evaluate(() => {
+    const g = window.__umbral, s = g.sim, m = s.maze, home = { x: s.player.x, z: s.player.z };
+    const run = (n) => { for (let i = 0; i < n; i++) g.advance(1 / 30, false); };
+    const at = (c) => m.cellToWorld(c % m.W, Math.floor(c / m.W));
+    s.player.invuln = 1e9;
+    let eaten = 0, shifts = 0, ghosts = 0, missing = 0;
+    for (let c = 0; c < s.dotGrid.length; c++) {
+      if (!s.dotGrid[c] || c % 3 === 0) continue;
+      Object.assign(s.player, at(c)); run(1); eaten++;
+    }
+    Object.assign(s.player, home);
+    for (let k = 0; k < 12; k++) {
+      if (s.tryMazeShift(true)) shifts++;
+      run(10);
+      const { mesh } = g.view.dots, a = mesh.instanceMatrix.array, drawn = new Set();
+      for (let i = 0; i < mesh.count * 16; i += 16) if (Math.hypot(a[i], a[i + 1], a[i + 2]) > 0.01) { const [x, y] = m.worldToCell(a[i + 12], a[i + 14]); drawn.add(y * m.W + x); }
+      for (let c = 0; c < s.dotGrid.length; c++) { if (drawn.has(c) && !s.dotGrid[c]) ghosts++; if (!drawn.has(c) && s.dotGrid[c]) missing++; }
+    }
+    s.player.invuln = 99;
+    return { eaten, shifts, ghosts, missing };
+  });
+  check("ningun nodo comido vuelve a verse aunque cambien los pasillos", nodes.eaten > 50 && nodes.shifts > 3 && nodes.ghosts === 0 && nodes.missing === 0, JSON.stringify(nodes));
   }
 
   if (part === "audio") {

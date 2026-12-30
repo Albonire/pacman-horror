@@ -27,13 +27,13 @@ El primer clic o toque dentro del juego pide pantalla completa (se puede desacti
 
 El campo de visión de Ajustes es horizontal (por defecto 90 grados).
 
-Rendimiento: la calidad baja renderiza al 70 % de la resolución, sin MSAA, sin sombras y con materiales sencillos. Además, la resolución dinámica (Ajustes) baja sola la nitidez de render cuando el equipo no sostiene unos 38 fps y la sube de nuevo cuando sobra margen; si en el mínimo sigue lento, baja un escalón de calidad y lo avisa.
+Rendimiento: la calidad baja renderiza al 70 % de la resolución, sin MSAA, sin sombras y con materiales sencillos. Además, la resolución dinámica (Ajustes) baja sola la nitidez de render cuando el equipo no sostiene unos 38 fps y la sube de nuevo cuando sobra margen; si en el mínimo sigue lento, baja un escalón de calidad y lo avisa. Los materiales se compilan al cargar el nivel, no a mitad de partida: la carga tarda algo más, a cambio de que no haya tirones la primera vez que sale un fantasma asustado, la fruta o un escondite.
 
 ### Reglas
 
-- Devora todos los nodos para abrir la salida y llega a ella.
+- Devora todos los nodos para abrir la salida y llega a ella. Cada nodo se come al cruzar su celda por cualquier sitio, también pegado a una esquina, y no vuelve a salir: cuando el laberinto cambia a tu espalda solo se cierran pasillos que ya limpiaste.
 - Los 6 orbes grandes (pellets) asustan a los fantasmas: huyen, puedes comértelos y el combo suma 200, 400, 800 y 1600.
-- La fruta aparece al 33 % y al 66 % de los nodos y restaura aliento y batería.
+- La fruta aparece al 33 % y al 66 % de los nodos y restaura aliento y batería. Cada nivel tiene la suya: ojo, fresa con dientes, cereza, manzana, melón podrido y llave.
 - Vida extra a los 10 000 puntos base.
 - **Racha**: comer nodos sin parar sube un multiplicador de x1 a x5 (a los 12, 28, 48 y 75 nodos). Si pasas 2,6 s sin comer, se pierde. Escondido se congela.
 - **Por un pelo**: escapar de un fantasma que te perseguía a menos de una celda da puntos, aliento y mantiene la racha.
@@ -77,13 +77,13 @@ Los fantasmas empiezan dormidos como estatuas. Despiertan por tiempo, por nodos 
 5. El sanatorio
 6. El hambre (nivel final)
 
-Cada nivel tiene su laberinto generado (semilla fija), su textura, iluminación, decoración, props con colisión y su ritmo de fantasmas.
+Cada nivel tiene su laberinto generado (semilla fija), su textura, iluminación, decoración, props con colisión, marcas de pared (sangre, manos, arañazos, pintadas, carteles o neones) y su ritmo de fantasmas. Las marcas se reparten por los tramos lisos de muro sin tapar puertas ni quedar detrás de los muebles.
 
 ### Descenso
 
 Pisos generados que no terminan. Entre uno y otro se ofrecen tres pactos: cada uno da una ventaja y cobra un precio, y se acumulan. Superar un piso sin morir devuelve una vida, y cada tercer piso también (máximo seis). "El de hoy" usa los mismos pisos y los mismos pactos para todos durante el día, siempre en Normal.
 
-Referencia con el bot evasivo (20 partidas en Normal, pactos incluidos): 3,2 pisos de media, entre 1 y 7. El bot no se esconde, no muerde y no apaga la linterna.
+Referencia con el bot evasivo (20 partidas en Normal, pactos incluidos): 3,3 pisos de media, entre 1 y 7. El bot no se esconde, no muerde y no apaga la linterna.
 
 ### Dificultades
 
@@ -102,9 +102,9 @@ Niveles completados por un bot evasivo (6 partidas con semilla fija por celda). 
 
 | Modo | Nivel 1 | Nivel 2 | Nivel 3 | Nivel 4 | Nivel 5 | Nivel 6 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Aprendiz | 6/6 | 6/6 | 6/6 | 4/6 | 3/6 | 4/6 |
-| Normal | 6/6 | 1/6 | 1/6 | 0/6 | 1/6 | 0/6 |
-| Pesadilla | 2/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
+| Aprendiz | 6/6 | 5/6 | 6/6 | 4/6 | 6/6 | 5/6 |
+| Normal | 5/6 | 2/6 | 1/6 | 0/6 | 1/6 | 0/6 |
+| Pesadilla | 5/6 | 0/6 | 1/6 | 0/6 | 0/6 | 0/6 |
 | Muerte súbita | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
 
 Se reproduce con `BALANCE=1 npx vitest run src/sim/balance.test.ts`.

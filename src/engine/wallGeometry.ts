@@ -1,5 +1,5 @@
-// Geometria de paredes fusionada: solo las caras expuestas, con variacion de UV (espejo) para
-// romper la repeticion y oclusion ambiental horneada en las esquinas concavas.
+// Geometria de paredes fusionada: solo las caras expuestas, con la textura corrida a lo largo de cada muro (sin costuras
+// entre celdas) y oclusion ambiental horneada en las esquinas concavas.
 
 import * as THREE from "three";
 import { CELL, WALL_H } from "../config/constants";
@@ -7,6 +7,17 @@ import { hash2 } from "../gfx/noise";
 import type { Maze } from "../sim/maze";
 
 const HALF = CELL / 2;
+/** Celdas que cubre una tesela de pared. */
+export const WALL_CELLS = 2;
+
+/**
+ * Desfase de la textura en cada linea de muro: los dos lados de un pasillo no pueden ser el mismo dibujo en espejo. Va en
+ * dieciseisavos para que ladrillos y azulejos sigan cortando en las esquinas.
+ */
+export function wallPhase(nx: number, nz: number, wx: number, wz: number): number {
+  const line = Math.round((nx !== 0 ? wx + nx * HALF : wz + nz * HALF) * 10);
+  return Math.floor(hash2(line, (nx + 2) * 7 + nz, 31) * 16) / 16;
+}
 
 interface Face { nx: number; nz: number }
 const FACES: Face[] = [
@@ -32,24 +43,24 @@ export function buildWallGeometry(maze: Maze, opts: WallGeometryOptions = {}): T
 
   const isWall = (x: number, y: number) => maze.ch(x, y) === "#" || (x < 0 || x >= maze.W) && y !== maze.tunnelRow;
 
-  const addFace = (wx: number, wz: number, f: Face, aoL: number, aoR: number, seed: number, length = CELL) => {
+  const addFace = (wx: number, wz: number, f: Face, aoL: number, aoR: number, length = CELL) => {
     // vector derecho visto desde fuera: (-n) x up = (nz, 0, -nx)
     const rx = f.nz, rz = -f.nx;
     const cx = wx + f.nx * HALF, cz = wz + f.nz * HALF;
     const hl = length / 2;
-    const flip = hash2(Math.round(wx * 10), Math.round(wz * 10), seed) < 0.5;
+    const u0 = (cx * rx + cz * rz - hl) / (CELL * WALL_CELLS) + wallPhase(f.nx, f.nz, wx, wz), u1 = u0 + length / (CELL * WALL_CELLS);
     const base = pos.length / 3;
     const verts: [number, number, number, number, number, number][] = [
       // x, y, z, u, v, ao
-      [cx - rx * hl, 0, cz - rz * hl, 0, 0, aoL],
-      [cx + rx * hl, 0, cz + rz * hl, 1, 0, aoR],
-      [cx + rx * hl, WALL_H, cz + rz * hl, 1, 1, aoR],
-      [cx - rx * hl, WALL_H, cz - rz * hl, 0, 1, aoL],
+      [cx - rx * hl, 0, cz - rz * hl, u0, 0, aoL],
+      [cx + rx * hl, 0, cz + rz * hl, u1, 0, aoR],
+      [cx + rx * hl, WALL_H, cz + rz * hl, u1, 1, aoR],
+      [cx - rx * hl, WALL_H, cz - rz * hl, u0, 1, aoL],
     ];
     for (const [x, y, z, u, v, a] of verts) {
       pos.push(x, y, z);
       nor.push(f.nx, 0, f.nz);
-      uvs.push(flip ? 1 - u : u, v);
+      uvs.push(u, v);
       col.push(a, a, a);
     }
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -72,7 +83,7 @@ export function buildWallGeometry(maze: Maze, opts: WallGeometryOptions = {}): T
           if (!aWall && fWall) return 1 - ao * 0.25;
           return 1;
         };
-        addFace(w.x, w.z, f, corner(-1), corner(1), 31);
+        addFace(w.x, w.z, f, corner(-1), corner(1));
       }
     }
   }
@@ -87,7 +98,7 @@ export function buildWallGeometry(maze: Maze, opts: WallGeometryOptions = {}): T
         const wz = maze.cellToWorld(0, ty).z + dz * CELL;
         // cara orientada hacia el pasillo del tunel (normal en -dz)
         const f: Face = { nx: 0, nz: -dz };
-        addFace(cxm, wz, f, 1, 1, 77, CELL / 2);
+        addFace(cxm, wz, f, 1, 1, CELL / 2);
       }
     }
   }

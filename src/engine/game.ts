@@ -10,12 +10,12 @@ import type { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js
 
 import { HorrorAudio } from "../audio/engine";
 import type { AudioFrame, GameAudio } from "../audio/types";
-import { CAMPAIGN, type LevelDef } from "../config/campaign";
+import { CAMPAIGN, FRUIT_NAMES, type LevelDef } from "../config/campaign";
 import * as K from "../config/constants";
 import { DIFFICULTIES, type DifficultyId } from "../config/difficulty";
 import { THEMES, type ThemeTextures, type ThemeVisual } from "../gfx/themes";
 import { disposeTexSet, setAnisotropy } from "../gfx/texkit";
-import type { FaceKind } from "../gfx/faces";
+import { FACE_COLORS, type FaceKind } from "../gfx/faces";
 import type { SimEvent } from "../sim/events";
 import { rayDistance } from "../sim/collision";
 import { Simulation, STREAK_TIERS } from "../sim/simulation";
@@ -32,10 +32,10 @@ import { fieldOptions, LevelView } from "./levelView";
 import { applyLightField, lfUniforms } from "./lightField";
 import { Dust, Puffs } from "./atmosphere";
 import { sharedUniforms } from "./materials";
-import { PacManBody, PovJaws } from "./pacman";
+import { PovJaws } from "./jaws";
+import { PacManBody } from "./pacman";
 import { ParticlePool } from "./particles";
 import { applyFx, defaultFx, makeFinalPass, makeSanitizePass, type FxState } from "./postfx";
-import { FruitView } from "./props";
 import { Radar } from "./radar";
 import { CameraRig } from "./rig";
 import { ScareSystem } from "./scare";
@@ -126,7 +126,6 @@ export class Game {
   private pacman: PacManBody;
   private radar: Radar;
   private scare: ScareSystem;
-  private fruit = new FruitView();
   private ghostViews: GhostView[] = [];
   private apparitions = new Map<number, GhostView>();
   private director: ScareDirector | null = null;
@@ -237,7 +236,6 @@ export class Game {
     this.scene.add(this.particles.points);
     lfUniforms.uBeamCos.value = Math.cos(BEAM_ANGLE);
     this.scene.add(this.smoke.points);
-    this.scene.add(this.fruit.group);
     this.scene.add(this.eyes.group);
 
     this.pacman = new PacManBody();
@@ -501,8 +499,8 @@ export class Game {
     const aniso = q === "high" ? 8 : q === "medium" ? 4 : 2;
     setAnisotropy(aniso);
     for (const t of this.texCache.values()) {
-      for (const set of [t.wall, t.floor, t.ceiling]) for (const tex of [set.map, set.normal, set.rough, set.emissive]) {
-        if (tex && tex.anisotropy !== aniso) { tex.anisotropy = aniso; tex.needsUpdate = true; }
+      for (const set of [t.wall, t.floor, t.ceiling]) for (const tex of set.live) {
+        if (tex.anisotropy !== aniso) { tex.anisotropy = aniso; tex.needsUpdate = true; }
       }
     }
     this.renderer.shadowMap.enabled = q !== "low";
@@ -537,7 +535,6 @@ export class Game {
     this.clearLevel();
     this.pacman.dispose();
     this.jaws.dispose();
-    this.fruit.dispose();
     this.eyes.dispose();
     this.particles.dispose();
     this.smoke.dispose();
@@ -578,7 +575,6 @@ export class Game {
     this.apparitions.clear();
     this.director?.dispose();
     this.director = null;
-    this.fruit.hide();
   }
 
   private async loadLevel(index: number, diff: DifficultyId, run: RunState | null): Promise<void> {
@@ -606,7 +602,6 @@ export class Game {
     this.view = new LevelView(this.sim, theme, tex, this.settings.quality);
     this.scene.add(this.view.group);
     const opt = fieldOptions(this.settings.quality);
-    applyLightField(this.fruit.group, opt);
     applyLightField(this.pacman.group, opt);
     this.smoke.clear();
     for (const g of this.sim.ghosts) {
@@ -638,7 +633,33 @@ export class Game {
     this.applyTheme(theme);
     this.audio.setTheme(level.theme);
     this.resetRuntime();
-    await nextFrame();
+    await this.warmUp();
+  }
+
+  /**
+   * Compila y dibuja una vez, tras la pantalla de carga, todo lo que el nivel aun no ensena: apariciones, fruta, tercera
+   * persona, escondites. Si no, cada estreno da un tiron, y suele caer justo en el susto.
+   */
+  private async warmUp(): Promise<void> {
+    const r = this.renderer, views = [[this.scene, this.rig.camera], [this.jaws.scene, this.jaws.camera]] as const;
+    if (this.contextLost) return;
+    r.setRenderTarget(this.composer.renderTarget1); // el programa depende del destino: ha de ser el mismo que en el juego
+    for (const [scene, camera] of views) r.compile(scene, camera);
+    r.setRenderTarget(null);
+    // el controlador compila en paralelo; mientras, la pagina sigue viva
+    const ready = () => (r.info.programs as { isReady?: () => boolean }[] | null)?.every((p) => p.isReady?.() ?? true) ?? true;
+    const limit = performance.now() + 5000;
+    do { await nextFrame(); if (this.disposed) return; } while (!ready() && performance.now() < limit);
+    const hidden: THREE.Object3D[] = [], culled: THREE.Object3D[] = [];
+    for (const [scene] of views) scene.traverse((o) => {
+      if (!o.visible) { o.visible = true; hidden.push(o); }
+      if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); }
+    });
+    r.setRenderTarget(this.composer.renderTarget1);
+    for (const [scene, camera] of views) r.render(scene, camera);
+    r.setRenderTarget(null);
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
   }
 
   private applyTheme(t: ThemeVisual): void {
@@ -713,6 +734,8 @@ export class Game {
   /** Cuan dentro de una zona oscura esta el jugador (0..1, suavizado). */
   private darkness = 0;
   private readonly steamLight = new THREE.Color();
+  private readonly mouth = new THREE.Vector3();
+  private readonly jawLight = new THREE.Color();
   /** Adaptacion de la vista a la oscuridad (0..1). */
   private adapt = 0;
   private bite(): void {
@@ -1033,7 +1056,7 @@ export class Game {
       switch (e.type) {
         case "dot": {
           const [cx, cy] = sim.maze.worldToCell(e.x, e.z);
-          view.eatDot(cy * sim.maze.W + cx);
+          view.dots.eat(cy * sim.maze.W + cx);
           this.dotStreak++; this.dotStreakT = 0.9;
           this.audio.playDot(this.dotStreak);
           this.jaws.chomp(0.2); this.pacman.chomp(0.5);
@@ -1057,6 +1080,7 @@ export class Game {
           break;
         case "ghostEaten": {
           this.audio.playGhostEaten(e.combo);
+          this.jaws.stain(FACE_COLORS[e.ghost as FaceKind].base);
           this.hitStop = 0.1;
           this.rig.addTrauma(0.45);
           this.fx.glitch = Math.max(this.fx.glitch, 0.7);
@@ -1067,13 +1091,13 @@ export class Game {
           break;
         }
         case "fruitSpawn":
-          this.fruit.show(e.x, e.z);
+          view.fruit.show(e.x, e.z);
           this.audio.playFruitSpawn();
-          this.hud.message(`Ha aparecido: ${this.level.fruitName}`, 2.2, "info");
+          this.hud.message(`Ha aparecido: ${FRUIT_NAMES[this.level.fruit]}`, 2.2, "info");
           break;
-        case "fruitExpire": this.fruit.hide(); break;
+        case "fruitExpire": view.fruit.hide(); break;
         case "fruitEaten": {
-          this.fruit.hide();
+          view.fruit.hide();
           this.audio.playFruit();
           this.particles.burst(e.x, 0.9, e.z, 30, 2.6, 0.9, 0.08, 0xff4a4a, 1);
           const sp = this.project(e.x, 1.2, e.z);
@@ -1230,9 +1254,7 @@ export class Game {
           break;
         case "mazeShift": {
           view.rebuildWalls(sim.maze, [e.closed, e.opened]);
-          const fromIdx = e.closed[1] * sim.maze.W + e.closed[0];
-          const toIdx = e.opened[1] * sim.maze.W + e.opened[0];
-          view.moveDot(fromIdx, toIdx, e.x, e.z);
+          view.dots.sync(sim.dotGrid);
           this.audio.playMazeShift(e.x, 1.2, e.z);
           this.rig.addTrauma(0.18);
           this.fx.aberration = Math.max(this.fx.aberration, 0.55);
@@ -1297,7 +1319,7 @@ export class Game {
 
   private respawnView(): void {
     for (const gv of this.ghostViews) { gv.group.scale.setScalar(1); }
-    this.fruit.hide();
+    this.view?.fruit.hide();
     this.dyingGhost = -1;
   }
 
@@ -1384,6 +1406,7 @@ export class Game {
     const eye = this.rig.camera.position;
     view.update({
       time: this.time, dt, playerX: eye.x, playerZ: eye.z,
+      mouth: this.mouth.set(p.x - Math.sin(p.viewYaw) * 0.3, 0.5, p.z - Math.cos(p.viewYaw) * 0.3),
       lightsMul: this.lightsMul, powered: sim.powered, exitUnlocked: sim.exitUnlocked,
       zoneLit: idle ? sim.zoneLit.map(() => 5) : sim.zoneLit,
       zoneFlicker: sim.zoneFlicker,
@@ -1441,7 +1464,7 @@ export class Game {
     }
 
     // fruta
-    this.fruit.update(dt, p.x, p.z, sim.fruit.timer);
+    view.fruit.update(dt, p.x, p.z, sim.fruit.timer);
 
     this.particles.update(dt);
     this.updateSteam(dt);
@@ -1532,6 +1555,7 @@ export class Game {
       this.jaws.update(dt, {
         time: this.time, speed: p.speed, running: p.running, exhausted: p.exhausted, powered: sim.powered,
         yawVel: this.yawVel, pitchVel: this.pitchVel, bobY: (cam.position.y - K.EYE_H), fear: this.tension, glow: this.fx.flash * 0.5,
+        light: this.view!.field.sample(p.x, p.z, this.jawLight), lamp: clamp(this.headlamp.intensity / BEAM_POWER, 0, 1),
       });
     }
 
@@ -1652,7 +1676,7 @@ export class Game {
       streakTime: sim.streak > 0 ? clamp(sim.streakT / sim.streakWindow, 0, 1) : 0,
       streakNext: streakProgress(sim.streak),
       exposure: sim.exposure,
-      fruitName: sim.fruit.active ? this.level.fruitName : null,
+      fruitName: sim.fruit.active ? FRUIT_NAMES[this.level.fruit] : null,
       muted: this.settings.muted,
       interactHint: sim.interactHint,
     };
