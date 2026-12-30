@@ -40,10 +40,10 @@ function beadMaterial(): THREE.MeshStandardMaterial {
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying float vEmber;\nvarying vec2 vBead;")
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
-        float bq = length(vBead);
+        // las derivadas, antes de descartar; y la raiz, sin negativos: un pixel del borde deriva con su vecino de fuera
+        float bq = length(vBead), soft = fwidth(bq), facing = sqrt(max(0.0, 1.0 - bq * bq));
         if (bq > 1.0) discard;
-        diffuseColor.a = min(1.0, (1.0 - bq) / fwidth(bq));
-        float facing = sqrt(1.0 - bq * bq);`)
+        diffuseColor.a = min(1.0, (1.0 - bq) / soft);`)
       .replace("#include <normal_fragment_begin>", `
         vec3 toEye = normalize(vViewPosition), across = normalize(vec3(toEye.z, 0.0, -toEye.x));
         vec3 normal = across * vBead.x + cross(toEye, across) * vBead.y + toEye * facing, nonPerturbedNormal = normal;`)
