@@ -208,6 +208,8 @@ export interface AvoidZone {
 export interface AIContext {
   maze: Maze;
   playerCell: Cell;
+  /** Donde creen que anda quien aun no lo ha visto ni oido. Con la linterna encendida es su celda; a oscuras se queda atras. */
+  sensedCell?: Cell;
   playerHeading: Cell; // direccion cardinal en la que avanza el jugador
   playerNoisy: boolean; // corriendo o con el sonar abierto
   ghosts: readonly GhostSim[];
@@ -226,6 +228,8 @@ export interface AIContext {
   memory: number; // segundos que recuerdan la ultima posicion
   searchTime: number; // segundos buscando alrededor de la ultima posicion
   viewCells: number;
+  /** Cuanto destaca el jugador (0..1): con la linterna apagada lo ven desde mas cerca. Por defecto 1. */
+  exposure?: number;
   fovCos: number; // coseno del semiangulo de vision
   hearCells: number;
   /** 0 sin tacticas, 1 pinza al ver al jugador, 2 ademas prediccion de huida (por defecto 2). */

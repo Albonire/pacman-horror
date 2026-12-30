@@ -1,6 +1,8 @@
 // Ajustes del usuario y progreso guardado (localStorage con tolerancia a fallos).
 
 import { CAMPAIGN } from "../config/campaign";
+import { TAPES } from "../config/tapes";
+import { RANKS, type Rank } from "../sim/rank";
 
 export type ScareLevel = "full" | "reduced" | "nofullscreen" | "off";
 export type Quality = "high" | "medium" | "low";
@@ -44,6 +46,20 @@ export interface Progress {
   bestScoreByLevel: Record<string, number>;
   warningAccepted: boolean;
   completedRuns: number;
+  /** Mejor rango por nivel de la campana. */
+  rankByLevel: Record<string, Rank>;
+  /** Cintas archivadas (id "tema-indice"). */
+  tapes: string[];
+  descent: DescentRecord;
+}
+
+/** Marcas del modo Descenso. `daily*` son las del ultimo dia jugado. */
+export interface DescentRecord {
+  bestDepth: number;
+  bestScore: number;
+  dailyKey: string;
+  dailyDepth: number;
+  dailyScore: number;
 }
 
 export const DEFAULT_PROGRESS: Progress = {
@@ -52,6 +68,9 @@ export const DEFAULT_PROGRESS: Progress = {
   bestScoreByLevel: {},
   warningAccepted: false,
   completedRuns: 0,
+  rankByLevel: {},
+  tapes: [],
+  descent: { bestDepth: 0, bestScore: 0, dailyKey: "", dailyDepth: 0, dailyScore: 0 },
 };
 
 const SETTINGS_KEY = "umbral.settings.v1";
@@ -123,12 +142,28 @@ export function sanitizeProgress(p: Progress, levelCount: number): Progress {
   if (p.bestScoreByLevel && typeof p.bestScoreByLevel === "object") {
     for (const [k, v] of Object.entries(p.bestScoreByLevel)) if (/^\d+$/.test(k) && Number(k) < levelCount) best[k] = num(v, 0);
   }
+  const ranks: Record<string, Rank> = {};
+  if (p.rankByLevel && typeof p.rankByLevel === "object") {
+    for (const [k, v] of Object.entries(p.rankByLevel)) if (/^\d+$/.test(k) && Number(k) < levelCount && RANKS.includes(v)) ranks[k] = v;
+  }
+  const known = new Set(TAPES.map((t) => t.id));
+  const tapes = Array.isArray(p.tapes) ? [...new Set(p.tapes)].filter((t) => known.has(t)) : [];
+  const d: Partial<DescentRecord> = p.descent && typeof p.descent === "object" ? p.descent : {};
   return {
     highScore: num(p.highScore, 0),
     unlocked: clamp(Math.floor(num(p.unlocked, 0)), 0, Math.max(0, levelCount - 1)),
     bestScoreByLevel: best,
     warningAccepted: p.warningAccepted === true,
     completedRuns: Math.floor(num(p.completedRuns, 0)),
+    rankByLevel: ranks,
+    tapes,
+    descent: {
+      bestDepth: Math.floor(num(d.bestDepth, 0)),
+      bestScore: num(d.bestScore, 0),
+      dailyKey: typeof d.dailyKey === "string" && /^\d{4}-\d\d-\d\d$/.test(d.dailyKey) ? d.dailyKey : "",
+      dailyDepth: Math.floor(num(d.dailyDepth, 0)),
+      dailyScore: num(d.dailyScore, 0),
+    },
   };
 }
 

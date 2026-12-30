@@ -1,5 +1,11 @@
 import type { DifficultyId } from "../config/difficulty";
+import type { Pact } from "../config/descent";
+import type { Tape } from "../config/tapes";
+import type { Rank } from "../sim/rank";
 import type { Settings } from "./settings";
+
+/** Campana de seis niveles, descenso libre o descenso del dia. */
+export type RunMode = "campaign" | "descent" | "daily";
 
 export type Phase =
   | "menu"
@@ -27,6 +33,22 @@ export interface RunSummary {
   totalDots: number;
   isFinalLevel: boolean;
   caughtBy: number | null;
+  mode: RunMode;
+  rank: Rank;
+  /** Mejora la marca anterior del nivel (campana). */
+  newRank: boolean;
+  par: number;
+  bestStreak: number;
+  nearMisses: number;
+  /** Cintas archivadas de este nivel (0..3). */
+  tapes: number;
+  /** Descenso: piso actual, mejor piso guardado, pactos firmados y cartas que se ofrecen al superarlo. */
+  depth: number;
+  bestDepth: number;
+  pacts: string[];
+  offers: Pact[];
+  /** Vida recuperada al superar este piso. */
+  restLife: boolean;
 }
 
 export interface HudState {
@@ -69,10 +91,16 @@ export interface HudState {
   exitOpen: boolean;
   /** Angulo (rad) de la salida respecto a donde miras (0 = delante, positivo = derecha); null si no hay que indicarla. */
   exitDir: number | null;
+  /** Racha de nodos: multiplicador (1..5), margen que queda (0..1) y avance hasta el siguiente escalon (0..1). */
+  streakMult: number;
+  streakTime: number;
+  streakNext: number;
+  /** 0..1: cuanto destacas para ellos (1 con la linterna encendida, 0 escondido). */
+  exposure: number;
   fruitName: string | null;
   muted: boolean;
   /** Accion contextual al alcance ("hide" | "switch" | "leave" | null) para iluminar el boton tactil. */
-  interactHint?: "hide" | "switch" | "leave" | null;
+  interactHint?: "hide" | "switch" | "leave" | "tape" | null;
 }
 
 /** Superficie que el motor usa para hablar con la interfaz (implementada por React). */
@@ -87,6 +115,8 @@ export interface HudApi {
   setVignette(opacity: number): void;
   showHint(text: string | null): void;
   setSonarVisible(v: boolean): void;
+  /** Subtitulo de una cinta mientras suena; null la oculta. */
+  showTape(t: Tape | null, found?: number, total?: number, seconds?: number): void;
 }
 
 export interface GameCallbacks {

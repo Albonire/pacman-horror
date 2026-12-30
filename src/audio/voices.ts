@@ -211,6 +211,12 @@ export class GhostVoice {
     this.revSend.connect(S.reverbSend);
   }
 
+  /** Espacializacion ligera (sin convolucion HRTF) para equipos donde el hilo de audio no llega a tiempo. */
+  setLight(on: boolean): void {
+    const model = on ? "equalpower" : "HRTF";
+    if (this.panner.panningModel !== model) this.panner.panningModel = model;
+  }
+
   update(dt: number, g: AudioGhost, tension: number, hidden = false): void {
     const S = this.S;
     const maxDist = hidden ? 22 : 16;

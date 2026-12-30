@@ -14,7 +14,7 @@ import { blockedBySteam, chaseTarget, isAlerted, noticePlayer } from "./hunt";
 import { generateLayout, type HideSpotKind, type LevelLayout } from "./layout";
 import { DIRS, Maze, UNREACHABLE, type Cell } from "./maze";
 import { PlayerSim, type PlayerInput } from "./player";
-import { mulberry32, type Rng } from "./rng";
+import { mulberry32, shuffle, type Rng } from "./rng";
 import { Trail } from "./trail";
 
 export type SimState = "playing" | "caught" | "complete";
@@ -26,7 +26,30 @@ export interface SimInit {
   rng?: Rng;
   score?: number;
   lives?: number;
+  /** Cintas del nivel que el jugador ya tiene archivadas (no vuelven a aparecer). */
+  tapesOwned?: readonly boolean[];
+  /** Modificadores del jugador (pactos del Descenso). */
+  mods?: Partial<PlayerMods>;
 }
+
+/** Ajustes del jugador que los pactos pueden cambiar. 1 = sin cambio. */
+export interface PlayerMods {
+  runSpeed: number;
+  biteCooldown: number;
+  biteCost: number;
+  /** Segundos extra de aturdimiento con el mordisco. */
+  biteStun: number;
+  /** Segundos extra antes de que se rompa la racha. */
+  streakTime: number;
+  /** Segundos de poder al empezar cada piso. */
+  startPower: number;
+  /** Multiplica el radio al que se oyen los pasos. */
+  noise: number;
+}
+
+export const NO_MODS: PlayerMods = { runSpeed: 1, biteCooldown: 1, biteCost: 1, biteStun: 0, streakTime: 0, startPower: 0, noise: 1 };
+
+export interface TapeState { index: number; cell: Cell; x: number; z: number; taken: boolean }
 
 export interface HideSpotState { cell: Cell; wall: Cell; kind: HideSpotKind; x: number; z: number }
 export interface SwitchState { cell: Cell; wall: Cell; zone: number; x: number; z: number }
@@ -79,6 +102,23 @@ const CHECK_LINGER = 1.5;
 const CHECK_COOLDOWN = 40;
 const HIDE_DEPTH = 0.95;
 const BITE_STUN = 1.7;
+/** Racha: segundos sin comer antes de romperse y nodos seguidos que piden x2, x3, x4 y x5. */
+export const STREAK_WINDOW = 2.6;
+export const STREAK_TIERS = [12, 28, 48, 75] as const;
+/** Por un pelo: distancia (u) a la que cuenta el roce, distancia a la que ya te has librado y plazo para lograrlo. */
+const NEAR_IN = 2.1;
+const NEAR_OUT = 5;
+const NEAR_TIME = 6;
+const NEAR_COOLDOWN = 9;
+const NEAR_SCORE = 100;
+export const TAPES_PER_LEVEL = 3;
+const TAPE_RANGE = 1.5;
+const TAPE_SCORE = 250;
+/** Radio (u) al que los fantasmas oyen la cinta cuando empieza a sonar. */
+const TAPE_NOISE = 17;
+/** A oscuras: cada cuantos segundos tienen una corazonada y con cuantas celdas de error. */
+const HUNCH_EVERY = 8;
+const HUNCH_ERROR = 7;
 
 export class Simulation {
   readonly level: LevelDef;
@@ -146,7 +186,7 @@ export class Simulation {
   /** Instante global de la ultima revision de cada escondite (evita que varios fantasmas revisen el mismo en fila). */
   private spotCheckedAt: number[] = [];
   /** Puntos de patrulla distribuidos por cuadrantes para que los fantasmas recorran todo el mapa sin acampar. */
-  private patrolWaypoints: Cell[] = [];
+  patrolWaypoints: Cell[] = [];
   /** Estado del minijuego ritmico de latido del corazon al esconderse con un fantasma cerca. */
   heartMinigame = false;
   /** Fase actual del pulso cardiaco (0..1); la zona central de acierto esta en torno a 0.5. */
@@ -168,13 +208,22 @@ export class Simulation {
   rawPoints = 0;
   lives: number;
   extraLifeGiven = false;
-  stats = { deaths: 0, ghostsEaten: 0, fruitEaten: 0, pellets: 0 };
+  stats = { deaths: 0, ghostsEaten: 0, fruitEaten: 0, pellets: 0, nearMisses: 0, bestStreak: 1 };
+  /** Nodos comidos seguidos y segundos que quedan para que la racha se rompa. */
+  streak = 0;
+  streakT = 0;
+  tapes: TapeState[] = [];
+  readonly mods: PlayerMods;
+  /** Por fantasma: segundos que quedan para librarse tras un roce (0 = sin roce) y espera hasta el siguiente. */
+  private nearT: number[] = [];
+  private nearCd: number[] = [];
 
   time = 0;
   attemptTime = 0;
   /** Segundos hasta poder volver a morder. */
   biteCd = 0;
   exitUnlocked = false;
+  private sensedT = 0;
 
   // fases
   waveIndex = 0;
@@ -189,6 +238,7 @@ export class Simulation {
   constructor(init: SimInit) {
     this.level = init.level;
     this.diff = init.difficulty;
+    this.mods = { ...NO_MODS, ...init.mods };
     this.layout = init.layout ?? generateLayout({
       W: init.level.W, H: init.level.H, seed: init.level.seed,
       loopChance: init.level.loopChance, braid: init.level.braid,
@@ -225,6 +275,7 @@ export class Simulation {
     this.sectorOutage = this.layout.zones.map(() => false);
     this.sectorOutageTimer = this.layout.zones.map(() => 0);
     this.initSteamVents();
+    this.initTapes(init.tapesOwned ?? []);
 
     const corners: Cell[] = [[W - 2, 1], [1, 1], [W - 2, H - 2], [1, H - 2]];
     const midAnchors: Cell[] = [
@@ -259,11 +310,15 @@ export class Simulation {
       searchTime: this.diff.searchTime,
       viewCells: this.diff.viewCells,
       fovCos: Math.cos((this.diff.fovDeg * Math.PI) / 360),
-      hearCells: this.diff.hearCells,
+      hearCells: this.diff.hearCells * this.mods.noise,
       tactics: this.diff.tactics,
     };
 
+    this.nearT = this.ghosts.map(() => 0);
+    this.nearCd = this.ghosts.map(() => 0);
+    this.player.runMul = this.mods.runSpeed;
     this.respawnPlayer(true);
+    if (this.mods.startPower > 0) this.activatePower(this.mods.startPower);
   }
 
   // ---------------- ciclo de vida ----------------
@@ -331,6 +386,9 @@ export class Simulation {
     this.attemptTime = 0;
     this.frightTimer = 0;
     this.combo = 0;
+    this.streak = 0; this.streakT = 0;
+    this.nearT = this.ghosts.map(() => 0);
+    this.nearCd = this.ghosts.map(() => 0);
     this.steamExposure = 0;
     this.steamHurtCd = 0;
     this.lastYaw = this.player.viewYaw;
@@ -439,6 +497,8 @@ export class Simulation {
     this.updateSuspicion(dt);
     this.checkCatch();
     if (this.state !== "playing") return;
+    this.updateNearMiss(dt);
+    this.updateStreak(dt);
     this.checkDots();
     this.checkPellets();
     this.updateFruit(dt);
@@ -511,6 +571,24 @@ export class Simulation {
     return this.maze.rayClear(p.x, p.z, g.x, g.z);
   }
 
+  /**
+   * Lo que saben de el los que todavia no lo han visto. Con luz o haciendo ruido, su celda. A oscuras y en silencio se
+   * quedan con la ultima, y cada pocos segundos una corazonada los acerca a la zona, nunca al punto exacto.
+   */
+  private updateSensed(dt: number): void {
+    const ctx = this.ctx;
+    if (!ctx.sensedCell || ctx.playerNoisy || (ctx.exposure ?? 1) > 0.9 || this.ghosts.some((g) => g.lethal && g.sawPlayer)) {
+      this.sensedT = 0;
+      ctx.sensedCell = ctx.playerCell;
+      return;
+    }
+    this.sensedT += dt;
+    if (this.sensedT < HUNCH_EVERY) return;
+    this.sensedT = 0;
+    const off = () => Math.round((this.rng() * 2 - 1) * HUNCH_ERROR);
+    ctx.sensedCell = this.maze.nearestWalkable([ctx.playerCell[0] + off(), ctx.playerCell[1] + off()]);
+  }
+
   private updateGhosts(dt: number): void {
     const p = this.player;
     const ctx = this.ctx;
@@ -522,6 +600,8 @@ export class Simulation {
     ctx.playerView = p.viewHeading;
     ctx.playerRunning = p.running;
     ctx.playerNoisy = !this.hidden && p.noise > 0.6;
+    ctx.exposure = this.exposure;
+    this.updateSensed(dt);
     ctx.activeSteam = this.steamVents.filter((v) => v.state === "erupting").map((v) => ({ x: v.x, z: v.z }));
     const baseSpeed = K.GHOST_SPEED_BASE * this.level.ghostSpeed * this.diff.ghostSpeed;
     const elroy = this.elroyLevel();
@@ -782,9 +862,133 @@ export class Simulation {
     return best;
   }
 
+  /**
+   * Cuanto destaca el jugador para la vista de los fantasmas (0..1). La linterna te delata siempre; apagada, quieto y
+   * en una zona oscura casi hay que tropezar contigo.
+   */
+  get exposure(): number {
+    const p = this.player;
+    if (this.hidden) return 0;
+    if (p.lightOn) return 1;
+    const base = p.running ? 0.82 : p.moving ? 0.6 : 0.42;
+    return base * (1 - 0.35 * this.darknessAt(p.x, p.z));
+  }
+
+  // ---------------- racha, roces y cintas ----------------
+
+  get streakMult(): number {
+    let m = 1;
+    for (const t of STREAK_TIERS) if (this.streak >= t) m++;
+    return m;
+  }
+
+  /** Segundos de margen de la racha con los modificadores actuales. */
+  get streakWindow(): number { return STREAK_WINDOW + this.mods.streakTime; }
+
+  private updateStreak(dt: number): void {
+    if (this.streak <= 0 || this.hidden) return; // escondido, la racha espera
+    this.streakT -= dt;
+    if (this.streakT > 0) return;
+    const mult = this.streakMult;
+    this.streak = 0; this.streakT = 0;
+    if (mult > 1) this.emit({ type: "streakLost", mult });
+  }
+
+  private bumpStreak(): number {
+    const before = this.streakMult;
+    this.streak++;
+    this.streakT = this.streakWindow;
+    const now = this.streakMult;
+    if (now > before) {
+      this.stats.bestStreak = Math.max(this.stats.bestStreak, now);
+      this.emit({ type: "streak", mult: now });
+    }
+    return now;
+  }
+
+  /** Un fantasma que te persigue te roza y consigues dejarlo atras: puntos y un soplo de aliento. */
+  private updateNearMiss(dt: number): void {
+    const p = this.player;
+    this.ghosts.forEach((g, i) => {
+      this.nearCd[i] = Math.max(0, this.nearCd[i] - dt);
+      if (!g.lethal || this.hidden || p.invuln > 0) { this.nearT[i] = 0; return; }
+      const d = Math.hypot(g.x - p.x, g.z - p.z);
+      if (d < NEAR_IN && this.nearCd[i] <= 0 && !g.frozen && (g.sawPlayer || isAlerted(g))) this.nearT[i] = NEAR_TIME;
+      if (this.nearT[i] <= 0) return;
+      this.nearT[i] -= dt;
+      if (d <= NEAR_OUT || this.nearT[i] <= 0) return;
+      this.nearT[i] = 0;
+      this.nearCd[i] = NEAR_COOLDOWN;
+      this.stats.nearMisses++;
+      this.addScore(NEAR_SCORE);
+      p.stamina = Math.min(K.STAMINA_MAX, p.stamina + 18);
+      if (this.streak > 0) this.streakT = this.streakWindow;
+      this.emit({ type: "nearMiss", ghost: g.kind, points: Math.round(NEAR_SCORE * this.diff.scoreMult), count: this.stats.nearMisses });
+    });
+  }
+
+  /** Reparte las cintas del nivel: lejos del inicio, entre si, y con preferencia por lo oscuro y sin salida. */
+  private initTapes(owned: readonly boolean[]): void {
+    const { W, H } = this.maze;
+    const rng = mulberry32((this.level.seed ^ 0x7a9e51) >>> 0);
+    const busy = new Set<number>();
+    const mark = (c: Cell) => busy.add(c[1] * W + c[0]);
+    for (const c of [...this.layout.pellets, ...this.layout.batteries, ...this.layout.ghosts, this.layout.fruit, this.maze.exit]) mark(c);
+    for (const h of this.hideSpots) mark(h.cell);
+    for (const sw of this.switches) mark(sw.cell);
+    for (const v of this.steamVents) mark(v.cell);
+    const list: { cell: Cell; wall: Cell; score: number }[] = [];
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      if (y === this.maze.tunnelRow || this.maze.ch(x, y) !== "." || busy.has(y * W + x)) continue;
+      if (Math.hypot(x - this.layout.player[0], y - this.layout.player[1]) < 5) continue;
+      if (Math.hypot(x - this.maze.exit[0], y - this.maze.exit[1]) < 2) continue;
+      const walls = DIRS.filter(([dx, dy]) => this.maze.ch(x + dx, y + dy) === "#");
+      if (!walls.length) continue;
+      const w = this.maze.cellToWorld(x, y);
+      const score = this.darknessAt(w.x, w.z) * 2 + (walls.length >= 3 ? 1.4 : 0) + rng() * 1.3;
+      list.push({ cell: [x, y], wall: walls[Math.floor(rng() * walls.length)], score });
+    }
+    list.sort((a, b) => b.score - a.score);
+    for (const minGap of [7, 5, 3]) {
+      for (const c of list) {
+        if (this.tapes.length >= TAPES_PER_LEVEL) break;
+        if (this.tapes.some((t) => Math.hypot(t.cell[0] - c.cell[0], t.cell[1] - c.cell[1]) < minGap)) continue;
+        const w = this.maze.cellToWorld(c.cell[0], c.cell[1]);
+        const index = this.tapes.length;
+        this.tapes.push({ index, cell: c.cell, x: w.x + c.wall[0] * 0.78, z: w.z + c.wall[1] * 0.78, taken: owned[index] === true });
+      }
+    }
+  }
+
+  private tapeInReach(): TapeState | null {
+    const p = this.player;
+    let best: TapeState | null = null, bd = TAPE_RANGE;
+    for (const t of this.tapes) {
+      if (t.taken) continue;
+      const d = Math.hypot(t.x - p.x, t.z - p.z);
+      if (d < bd) { bd = d; best = t; }
+    }
+    return best;
+  }
+
+  private takeTape(t: TapeState): void {
+    t.taken = true;
+    this.addScore(TAPE_SCORE);
+    let alerted = 0;
+    for (const g of this.ghosts) {
+      if (!g.lethal || Math.hypot(g.x - t.x, g.z - t.z) > TAPE_NOISE * this.mods.noise) continue;
+      g.lastSeen = [t.cell[0], t.cell[1]];
+      g.lostT = 0;
+      alerted++;
+    }
+    this.emit({ type: "tape", index: t.index, x: t.x, z: t.z, points: Math.round(TAPE_SCORE * this.diff.scoreMult), alerted });
+  }
+
   private tryInteract(): void {
     const p = this.player;
     if (this.hidden) { this.leaveHide(); return; }
+    const tape = this.tapeInReach();
+    if (tape) { this.takeTape(tape); return; }
     if (this.hideCd > 0) return;
     let spot: HideSpotState | null = null, sd = 1.9;
     for (const h of this.hideSpots) { const d = Math.hypot(h.x - p.x, h.z - p.z); if (d < sd) { sd = d; spot = h; } }
@@ -843,8 +1047,9 @@ export class Simulation {
   }
 
   /** Lo que el jugador puede hacer ahora con E (para la pista de la interfaz). */
-  get interactHint(): "hide" | "switch" | "leave" | null {
+  get interactHint(): "hide" | "switch" | "leave" | "tape" | null {
     if (this.hidden) return "leave";
+    if (this.tapeInReach()) return "tape";
     const p = this.player;
     if (this.hideCd <= 0) for (const h of this.hideSpots) if (Math.hypot(h.x - p.x, h.z - p.z) < 1.9) return "hide";
     for (const s of this.switches) {
@@ -994,7 +1199,7 @@ export class Simulation {
   private checkBatteries(): void {
     const p = this.player;
     for (const b of this.batteries) {
-      if (b.taken || Math.hypot(b.x - p.x, b.z - p.z) > 0.95) continue;
+      if (b.taken || Math.hypot(b.x - p.x, b.z - p.z) > K.PICKUP_RANGE) continue;
       b.taken = true;
       p.battery = Math.min(K.BATTERY_MAX, p.battery + BATTERY_GAIN);
       p.batteryLocked = false;
@@ -1308,10 +1513,13 @@ export class Simulation {
     g.mode = "eaten";
     const pts = K.SCORE.ghostCombo[Math.min(this.combo, K.SCORE.ghostCombo.length - 1)];
     this.combo++;
+    if (this.streak > 0) this.streakT = this.streakWindow;
     this.stats.ghostsEaten++;
     this.addScore(pts);
     this.emit({ type: "ghostEaten", ghost: g.kind, points: Math.round(pts * this.diff.scoreMult), combo: this.combo, x: g.x, z: g.z });
   }
+
+  get biteCooldown(): number { return BITE_COOLDOWN * this.mods.biteCooldown; }
 
   /**
    * Mordisco: con resistencia suficiente alcanza ~2 u por delante. Aturde unos segundos a los fantasmas
@@ -1319,9 +1527,10 @@ export class Simulation {
    */
   private tryBite(): void {
     const p = this.player;
-    if (this.biteCd > 0 || p.exhausted || p.stamina < BITE_STAMINA) return;
-    p.stamina -= BITE_STAMINA;
-    this.biteCd = BITE_COOLDOWN;
+    const cost = BITE_STAMINA * this.mods.biteCost;
+    if (this.biteCd > 0 || p.exhausted || p.stamina < cost) return;
+    p.stamina -= cost;
+    this.biteCd = this.biteCooldown;
     const [fx, fz] = p.forwardVec();
     let stunned = 0, eaten = 0;
     for (const g of this.ghosts) {
@@ -1331,7 +1540,7 @@ export class Simulation {
       if ((fx * dx + fz * dz) / d < 0.35) continue;
       if (!this.maze.rayClear(p.x, p.z, g.x, g.z, 0.3)) continue;
       if (g.mode === "frightened") { this.eatGhost(g); eaten++; }
-      else if (g.mode === "scatter" || g.mode === "chase") { g.stun = BITE_STUN; stunned++; }
+      else if (g.mode === "scatter" || g.mode === "chase") { g.stun = BITE_STUN + this.mods.biteStun; stunned++; }
     }
     this.emit({ type: "bite", stunned, eaten });
   }
@@ -1345,11 +1554,12 @@ export class Simulation {
       const i = y * W + x;
       if (!this.dotGrid[i]) continue;
       const w = this.maze.cellToWorld(x, y);
-      if (Math.hypot(w.x - p.x, w.z - p.z) > K.DOT_EAT_RANGE) continue;
+      if (Math.hypot(w.x - p.x, w.z - p.z) > K.PICKUP_RANGE) continue;
       this.dotGrid[i] = 0;
       this.dotsEaten++;
-      this.addScore(K.SCORE.dot);
-      this.emit({ type: "dot", x: w.x, z: w.z, points: K.SCORE.dot });
+      const points = K.SCORE.dot * this.bumpStreak();
+      this.addScore(points);
+      this.emit({ type: "dot", x: w.x, z: w.z, points: Math.round(points * this.diff.scoreMult) });
       this.maybeSpawnFruit();
       if (this.dotsEaten >= this.totalDots && !this.exitUnlocked) {
         this.exitUnlocked = true;
@@ -1363,7 +1573,7 @@ export class Simulation {
     const p = this.player;
     for (const pl of this.pellets) {
       if (pl.eaten) continue;
-      if (Math.hypot(pl.x - p.x, pl.z - p.z) > K.PELLET_EAT_RANGE) continue;
+      if (Math.hypot(pl.x - p.x, pl.z - p.z) > K.PICKUP_RANGE) continue;
       pl.eaten = true;
       this.stats.pellets++;
       this.activatePower();
@@ -1373,8 +1583,9 @@ export class Simulation {
   }
 
   /** Activa el poder: los fantasmas activos huyen y pueden ser comidos. */
-  activatePower(): void {
-    this.frightTotal = this.level.frightTime * this.diff.frightTime;
+  activatePower(seconds = this.level.frightTime * this.diff.frightTime): void {
+    if (this.streak > 0) this.streakT = this.streakWindow;
+    this.frightTotal = seconds;
     this.frightTimer = this.frightTotal;
     this.combo = 0;
     for (const g of this.ghosts) {
@@ -1402,7 +1613,7 @@ export class Simulation {
     if (!this.fruit.active) return;
     this.fruit.timer -= dt;
     const p = this.player;
-    if (Math.hypot(this.fruit.x - p.x, this.fruit.z - p.z) <= K.FRUIT_EAT_RANGE) {
+    if (Math.hypot(this.fruit.x - p.x, this.fruit.z - p.z) <= K.PICKUP_RANGE) {
       this.fruit.active = false;
       this.stats.fruitEaten++;
       const base = K.SCORE.fruitBase * (this.level.id + 1);
@@ -1640,7 +1851,8 @@ export class Simulation {
 
   /**
    * Geometria no euclidiana: intercambia un pasillo y un muro detras del jugador cuando gira 180 grados,
-   * garantizando que el laberinto siga 100 % conexo y todos los nodos sean alcanzables.
+   * garantizando que el laberinto siga 100 % conexo y todos los nodos sean alcanzables. Solo se cierra por donde ya se ha
+   * comido: un nodo no cambia nunca de sitio, porque en un pasillo ya limpio pareceria que ha vuelto a salir.
    */
   tryMazeShift(ignoreViewCone = false): { closed: Cell; opened: Cell } | null {
     const { W, H } = this.maze;
@@ -1665,6 +1877,10 @@ export class Simulation {
     for (const pl of this.pellets) markWalk(pl.cell[0], pl.cell[1]);
     for (const b of this.layout.batteries) markWalk(b[0], b[1]);
     markWalk(this.layout.fruit[0], this.layout.fruit[1]);
+    for (const t of this.tapes) {
+      markWalk(t.cell[0], t.cell[1]);
+      for (const [dx, dy] of DIRS) markWall(t.cell[0] + dx, t.cell[1] + dy);
+    }
     for (const s of this.switches) {
       markWalk(s.cell[0], s.cell[1]);
       markWall(s.cell[0] + s.wall[0], s.cell[1] + s.wall[1]);
@@ -1679,7 +1895,8 @@ export class Simulation {
     }
     for (const g of this.ghosts) {
       markWalk(g.cx, g.cy);
-      markWalk(g.tx, g.ty);
+      // la celda a la que ya esta entrando: cerrarla lo dejaria dentro de un muro
+      markWalk(this.maze.wrapX(g.cx + g.dx, g.cy + g.dy), g.cy + g.dy);
       markWalk(g.spawn[0], g.spawn[1]);
       markWalk(g.corner[0], g.corner[1]);
     }
@@ -1690,11 +1907,11 @@ export class Simulation {
       return this.colliders.some((c) => w.x + r > c.minX && w.x - r < c.maxX && w.z + r > c.minZ && w.z - r < c.maxZ);
     };
 
-    const closeCandidates: { x: number; y: number; hasDot: boolean }[] = [];
+    const closeCandidates: { x: number; y: number }[] = [];
     for (let y = 1; y < H - 1; y++) {
       if (y === this.maze.tunnelRow) continue;
       for (let x = 1; x < W - 1; x++) {
-        if (this.maze.ch(x, y) !== ".") continue;
+        if (this.maze.ch(x, y) !== "." || this.dotGrid[y * W + x]) continue;
         if (protectedWalk.has(y * W + x)) continue;
         const distP = Math.hypot(x - px, y - py);
         if (distP < 2.1 || distP > 9.5) continue;
@@ -1705,14 +1922,12 @@ export class Simulation {
         }
         if (this.maze.degree(x, y) < 2) continue;
         if (hasNearbyCollider(x, y)) continue;
-        closeCandidates.push({ x, y, hasDot: this.dotGrid[y * W + x] === 1 });
+        closeCandidates.push({ x, y });
       }
     }
 
-    // Prioriza cerrar celdas cuyo punto ya fue comido
-    closeCandidates.sort((a, b) => Number(a.hasDot) - Number(b.hasDot));
-
-    for (const c of closeCandidates) {
+    // al azar: en orden de barrido cambiaria siempre el lado de arriba del mapa
+    for (const c of shuffle(this.envRng, closeCandidates)) {
       // Busca un muro interior cercano detras del jugador que pueda abrirse como pasillo alternativo
       for (let oy = Math.max(1, c.y - 3); oy <= Math.min(H - 2, c.y + 3); oy++) {
         if (oy === this.maze.tunnelRow) continue;
@@ -1748,11 +1963,9 @@ export class Simulation {
           }
 
           if (valid) {
-            if (c.hasDot) {
-              this.dotGrid[c.y * W + c.x] = 0;
-              this.dotGrid[oy * W + ox] = 1;
-            }
             this.shiftCount++;
+            // un punto de patrulla no puede quedarse dentro del muro nuevo: la ruta hacia el seria inalcanzable
+            this.patrolWaypoints = this.patrolWaypoints.map((q) => this.maze.nearestWalkable(q));
             const w = this.maze.cellToWorld(ox, oy);
             this.emit({ type: "mazeShift", closed: [c.x, c.y], opened: [ox, oy], x: w.x, z: w.z });
             return { closed: [c.x, c.y], opened: [ox, oy] };

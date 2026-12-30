@@ -1,4 +1,5 @@
 import type { ThemeId } from "../../config/campaign";
+import type { LiteLook } from "../../engine/materials";
 import type { TexSet } from "../texkit";
 import { arcadeCeiling, arcadeFloor, arcadeWall } from "./arcade";
 import { boilerCeiling, boilerFloor, boilerWall } from "./boiler";
@@ -39,11 +40,14 @@ export interface ThemeVisual {
   /** Celdas cubiertas por una tesela de suelo/techo. */
   floorCells: number;
   wallBump: number;
+  /** Aclara el color de las superficies de tema muy oscuro para que la luz las dibuje (1 = tal cual). */
+  lift?: number;
   /** Superficie de agua sobre el suelo (Piscinas). */
   water?: boolean;
   /** Las paredes laten con este color (El Hambre). */
   pulse?: { color: number; speed: number; amount: number };
-  /** Rugosidad/brillo de las superficies: valores bajos = humedo. */
+  /** Relieve y brillo en calidad baja, donde no hay mapas de normales ni de rugosidad. */
+  lite: { wall: LiteLook; floor: LiteLook; ceiling: LiteLook };
   textures: () => ThemeTextures;
 }
 
@@ -70,6 +74,7 @@ const OFFICES: ThemeVisual = {
   headlamp: 0xfff0c0,
   floorCells: 2,
   wallBump: 0.8,
+  lite: { wall: { deep: 0.95, high: 0.8, bump: 0.02 }, floor: { deep: 0.95, high: 0.9, bump: 0.03 }, ceiling: { deep: 0.95, high: 0.9, bump: 0.03 } },
   textures: () => ({ wall: officesWall(), floor: officesFloor(), ceiling: officesCeiling() }),
 };
 
@@ -97,6 +102,7 @@ const POOL: ThemeVisual = {
   floorCells: 2,
   wallBump: 0.7,
   water: true,
+  lite: { wall: { deep: 0.9, high: 0.32, bump: 0.022 }, floor: { deep: 0.85, high: 0.34, bump: 0.02 }, ceiling: { deep: 0.7, high: 0.55, bump: 0.02 } },
   textures: () => ({ wall: poolWall(), floor: poolFloor(), ceiling: poolCeiling() }),
 };
 
@@ -124,6 +130,8 @@ const ARCADE: ThemeVisual = {
   headlamp: 0xfff0ff,
   floorCells: 2,
   wallBump: 0.6,
+  lift: 2.6,
+  lite: { wall: { deep: 0.8, high: 0.6, bump: 0.02 }, floor: { deep: 0.95, high: 0.95, bump: 0.02 }, ceiling: { deep: 0.9, high: 0.8, bump: 0.03 } },
   textures: () => ({ wall: arcadeWall(), floor: arcadeFloor(), ceiling: arcadeCeiling() }),
 };
 
@@ -151,6 +159,8 @@ const BOILER: ThemeVisual = {
   headlamp: 0xffe0b0,
   floorCells: 2,
   wallBump: 1.0,
+  lift: 1.35,
+  lite: { wall: { deep: 0.95, high: 0.66, bump: 0.03 }, floor: { deep: 0.9, high: 0.55, bump: 0.025 }, ceiling: { deep: 0.9, high: 0.6, bump: 0.05 } },
   textures: () => ({ wall: boilerWall(), floor: boilerFloor(), ceiling: boilerCeiling() }),
 };
 
@@ -177,6 +187,7 @@ const WARD: ThemeVisual = {
   headlamp: 0xeaffef,
   floorCells: 2,
   wallBump: 0.7,
+  lite: { wall: { deep: 0.9, high: 0.42, bump: 0.02 }, floor: { deep: 0.8, high: 0.42, bump: 0.012 }, ceiling: { deep: 0.9, high: 0.75, bump: 0.025 } },
   textures: () => ({ wall: wardWall(), floor: wardFloor(), ceiling: wardCeiling() }),
 };
 
@@ -205,6 +216,7 @@ const STOMACH: ThemeVisual = {
   floorCells: 2,
   wallBump: 1.3,
   pulse: { color: 0xff3a3a, speed: 1.9, amount: 0.9 },
+  lite: { wall: { deep: 0.5, high: 0.3, bump: 0.07 }, floor: { deep: 0.4, high: 0.32, bump: 0.05 }, ceiling: { deep: 0.5, high: 0.34, bump: 0.07 } },
   textures: () => ({ wall: stomachWall(), floor: stomachFloor(), ceiling: stomachCeiling() }),
 };
 

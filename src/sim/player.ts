@@ -53,6 +53,8 @@ export class PlayerSim {
   invuln = 0;
   /** Ralentizado por atravesar una fuga de vapor activa. */
   steamSlow = false;
+  /** Multiplicador de la carrera (pactos del Descenso). */
+  runMul = 1;
 
   private stepAcc = 0;
   private moveHeading: Cell = [0, -1];
@@ -104,7 +106,7 @@ export class PlayerSim {
     if (this.exhausted && this.stamina >= K.STAMINA_RESUME_AT) this.exhausted = false;
     this.running = wantsRun && !this.exhausted && this.stamina > 0;
 
-    let max = this.running ? K.PLAYER_RUN : K.PLAYER_WALK;
+    let max = this.running ? K.PLAYER_RUN * this.runMul : K.PLAYER_WALK;
     if (this.exhausted) max = K.PLAYER_WALK * 0.78;
     if (this.sonarOpen) max *= K.SONAR_SLOW;
     if (this.steamSlow) max *= 0.76;

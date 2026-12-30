@@ -46,7 +46,7 @@ export function blockedBySteam(
 /** True si el fantasma tiene al jugador en su cono de vision y sin muro ni cortina de vapor de por medio. */
 export function canSee(g: GhostSim, maze: Maze, ctx: AIContext): boolean {
   const d = cellDistance(g, ctx.playerX, ctx.playerZ);
-  if (d > ctx.viewCells) return false;
+  if (d > Math.max(CLOSE_SENSE + 0.4, ctx.viewCells * (ctx.exposure ?? 1))) return false;
   if (d > CLOSE_SENSE) {
     const [fx, fz] = facing(g);
     const dx = ctx.playerX - g.x, dz = ctx.playerZ - g.z;
@@ -124,8 +124,8 @@ function stalkTarget(g: GhostSim, ctx: AIContext): Cell {
 }
 
 /** Flanqueo del Resonador usando al Acechador como referencia. */
-function flankTarget(g: GhostSim, ctx: AIContext, lead: number): Cell {
-  const pc = ctx.playerCell, ph = ctx.playerHeading;
+function flankTarget(g: GhostSim, ctx: AIContext, lead: number, pc: Cell = ctx.playerCell): Cell {
+  const ph = ctx.playerHeading;
   const stalker = ctx.ghosts.find((o) => o.kind === 0 && o.active) ?? g;
   const px = pc[0] + ph[0] * lead, py = pc[1] + ph[1] * lead;
   return ctx.maze.nearestWalkable([stalker.cx + 2 * (px - stalker.cx), stalker.cy + 2 * (py - stalker.cy)]);
@@ -200,6 +200,14 @@ export function chaseTarget(g: GhostSim, ctx: AIContext): Cell {
       return searchTarget(g, ctx);
     }
     return g.lastSeen;
+  }
+  // sin haberlo percibido solo saben por donde anda: la luz de la linterna y el ruido lo delatan, la oscuridad no
+  const sensed = ctx.sensedCell ? ctx.maze.nearestWalkable(ctx.sensedCell) : pc;
+  const blind = sensed[0] !== pc[0] || sensed[1] !== pc[1];
+  if (blind) {
+    if (g.kind === 2) return flankTarget(g, ctx, 2, sensed);
+    if (g.cx === sensed[0] && g.cy === sensed[1]) return ctx.maze.nearestWalkable(junctionAhead(ctx.maze, sensed, viewDir(facing(g)), 5)); // ahi no hay nadie: sigue
+    return sensed;
   }
   switch (g.kind) {
     case 0: // El Acechador: llega por detras siguiendo el rastro

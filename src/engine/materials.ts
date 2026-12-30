@@ -72,15 +72,15 @@ export function surfaceMaterial(
   extra: THREE.MeshStandardMaterialParameters = {},
   macro?: MacroOpts,
   normalScale = 1,
-  /** Calidad baja: sin mapa normal ni de rugosidad (dos lecturas de textura menos por fragmento) y sin ruido de detalle. */
-  lite = false,
+  /** Calidad baja: relieve y brillo salen de la altura que viaja en el alfa del color (dos lecturas de textura menos). */
+  lite?: LiteLook,
 ): THREE.MeshStandardMaterial {
-  for (const tex of [t.map, t.normal, t.rough]) tex.repeat.set(repeat[0], repeat[1]);
+  for (const tex of lite ? [t.map] : [t.map, t.normal, t.rough]) tex.repeat.set(repeat[0], repeat[1]);
   const m = new THREE.MeshStandardMaterial({
     map: t.map,
     ...(lite ? {} : { normalMap: t.normal, roughnessMap: t.rough }),
     normalScale: new THREE.Vector2(normalScale, normalScale),
-    roughness: lite ? 0.85 : 1,
+    roughness: 1,
     metalness: 0,
     ...extra,
   });
@@ -91,16 +91,142 @@ export function surfaceMaterial(
     if (extra.emissiveIntensity === undefined) m.emissiveIntensity = 1.2;
   }
   if (macro) addMacroVariation(m, lite ? { ...macro, detail: 0 } : macro);
+  if (lite) addLiteRelief(m, lite);
   return m;
 }
 
-/** Material con tiempo compartido para animar vertices (puntos, pellets). */
-export function withTime(mat: THREE.Material, vertexBody: string, key: string): void {
-  mat.onBeforeCompile = (shader) => {
+/** Aspecto de una superficie en calidad baja. */
+export interface LiteLook {
+  /** Rugosidad en lo hondo (juntas, grietas) y en lo alto (la cara del azulejo). */
+  deep: number;
+  high: number;
+  /** Altura del relieve, en unidades del mundo. */
+  bump: number;
+  /** Alturas entre las que se pasa de lo hondo a lo alto. */
+  band?: readonly [number, number];
+}
+
+/**
+ * Relieve de Mikkelsen con la altura que ya se leyo junto al color: las derivadas de pantalla dan la pendiente, asi que
+ * no cuesta ancho de banda (el cuello de botella de una GPU integrada).
+ */
+export function addLiteRelief(m: THREE.MeshStandardMaterial, { deep, high, bump, band = [0.3, 0.56] }: LiteLook): void {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey.call(m);
+  m.onBeforeCompile = function (shader, renderer) {
+    prev.call(m, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <roughnessmap_fragment>", `float roughnessFactor = mix(${deep.toFixed(3)}, ${high.toFixed(3)}, smoothstep(${band[0].toFixed(3)}, ${band[1].toFixed(3)}, sampledDiffuseColor.a));`)
+      .replace("#include <normal_fragment_maps>", `{
+        float rh = sampledDiffuseColor.a * ${bump.toFixed(4)};
+        vec3 rx = -dFdx(vViewPosition), ry = -dFdy(vViewPosition);
+        vec3 r1 = cross(ry, normal), r2 = cross(normal, rx);
+        float rd = dot(rx, r1);
+        normal = normalize(abs(rd) * normal - sign(rd) * (dFdx(rh) * r1 + dFdy(rh) * r2));
+      }`);
+  };
+  m.customProgramCacheKey = () => `${prevKey}|lite${deep}_${high}_${bump}_${band}`;
+}
+
+let glowTex: THREE.DataTexture | null = null;
+
+/** Resplandor radial suave para sprites (nunca se ve como un disco: la caida llega a cero antes del borde). */
+export function glowTexture(): THREE.DataTexture {
+  if (glowTex) return glowTex;
+  const S = 64;
+  const data = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const r = Math.min(1, Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2));
+    const v = Math.pow(1 - r, 2.6);
+    const o = (y * S + x) * 4;
+    data[o] = data[o + 1] = data[o + 2] = data[o + 3] = Math.round(v * 255);
+  }
+  glowTex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
+  glowTex.minFilter = THREE.LinearFilter; glowTex.magFilter = THREE.LinearFilter;
+  glowTex.needsUpdate = true;
+  return glowTex;
+}
+
+export function haloMaterial(color: number, opacity: number): THREE.SpriteMaterial {
+  return new THREE.SpriteMaterial({ map: glowTexture().clone(), color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false });
+}
+
+/** Suma `k` veces su propio color como luz que sale de dentro. */
+export function withGlow(m: THREE.MeshStandardMaterial, k: number): THREE.MeshStandardMaterial {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey.call(m);
+  m.onBeforeCompile = function (shader, renderer) {
+    prev.call(m, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * ${k.toFixed(3)};`);
+  };
+  m.customProgramCacheKey = () => `${prevKey}|glow${k}`;
+  return m;
+}
+
+/** Vaiven de lo que crece del suelo: mas cuanto mas alto. */
+export function withSway(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey.call(m);
+  m.onBeforeCompile = function (shader, renderer) {
+    prev.call(m, shader, renderer);
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>\nuniform float uTime;`)
-      .replace("#include <begin_vertex>", `#include <begin_vertex>\n${vertexBody}`);
+      .replace("#include <common>", "#include <common>\nuniform float uTime;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        {
+          float sw = max(0.0, position.y) * max(0.0, position.y), ph = modelMatrix[3].x * 3.1 + modelMatrix[3].z * 2.3;
+          transformed.x += (sin(uTime * 1.3 + ph + position.z * 5.0) + 0.5 * sin(uTime * 2.9 + ph + position.x * 9.0)) * 0.07 * sw;
+          transformed.z += sin(uTime * 1.7 + ph + position.x * 6.0) * 0.05 * sw;
+        }`);
   };
-  mat.customProgramCacheKey = () => key;
+  m.customProgramCacheKey = () => `${prevKey}|sway`;
+  return m;
+}
+
+/**
+ * Bola incandescente: casi blanca en el centro y oscura en el contorno. `veins`: surcada de venas oscuras, que derivan si
+ * `flow` es mayor que cero. Admite instancias (con giro y escala uniforme).
+ */
+export function emberMaterial(color: THREE.ColorRepresentation, veins = false, flow = 0): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = sharedUniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying float vFace;\nvarying vec3 vEp;")
+      .replace("#include <project_vertex>", `#include <project_vertex>
+        vec3 en = normal;
+        #ifdef USE_INSTANCING
+          en = mat3(instanceMatrix) * en;
+        #endif
+        vFace = dot(normalize(normalMatrix * en), normalize(-mvPosition.xyz));
+        vEp = normal;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;\nvarying float vFace;\nvarying vec3 vEp;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        {
+          float f = clamp(vFace, 0.0, 1.0);
+          diffuseColor.rgb *= mix(vec3(0.3, 0.12, 0.08), vec3(1.0), smoothstep(0.0, 0.8, f)) * (0.42 + 0.78 * f * f);
+          ${veins ? `vec3 q = normalize(vEp) * 4.6 + vec3(0.0, -1.0, 0.6) * uTime * ${flow.toFixed(3)};
+          float v = abs(sin(q.x + 1.9 * sin(q.y * 1.4 + q.z)) * cos(q.y * 1.2 + 1.5 * sin(q.z * 1.8 + q.x)));
+          diffuseColor.rgb *= mix(vec3(0.5, 0.16, 0.1), vec3(1.0), smoothstep(0.02, 0.2, v));` : ""}
+        }`);
+  };
+  m.customProgramCacheKey = () => `ember${veins ? flow.toFixed(3) : "-"}`;
+  return m;
+}
+
+function disposeMaterial(m: THREE.Material): void {
+  // las texturas de los materiales (decals, pantallas de props) tambien son del nivel
+  for (const v of Object.values(m as unknown as Record<string, unknown>)) {
+    if (v instanceof THREE.Texture) v.dispose();
+  }
+  m.dispose();
+}
+
+/** Libera geometrias, materiales y texturas de todo lo que cuelga de `o`. */
+export function disposeObject(o: THREE.Object3D): void {
+  o.traverse((c) => {
+    const m = c as THREE.Mesh;
+    if (m.geometry) m.geometry.dispose();
+    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach(disposeMaterial);
+    else if (mat) disposeMaterial(mat);
+  });
 }

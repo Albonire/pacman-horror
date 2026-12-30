@@ -63,6 +63,11 @@ export class Radar {
       ctx.arc(ox + (p.cell[0] + 0.5) * cell, oy + (p.cell[1] + 0.5) * cell, cell * (0.38 + 0.08 * Math.sin(time * 6)), 0, Math.PI * 2);
       ctx.fill();
     }
+    // cintas sin recoger: parpadean como su piloto
+    if (Math.sin(time * 5) > -0.3) {
+      ctx.fillStyle = "#ff6a4a";
+      for (const t of sim.tapes) if (!t.taken) ctx.fillRect(ox + t.cell[0] * cell + cell * 0.12, oy + t.cell[1] * cell + cell * 0.26, cell * 0.76, cell * 0.48);
+    }
     // salida
     const ex = ox + (maze.exit[0] + 0.5) * cell, ey = oy + (maze.exit[1] + 0.5) * cell;
     ctx.strokeStyle = sim.exitUnlocked ? "#39ff6a" : "#963232";

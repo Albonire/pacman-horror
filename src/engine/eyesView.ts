@@ -1,26 +1,28 @@
-// Un par de ojos brillantes en la oscuridad (susto ambiental): no hay cuerpo, solo dos puntos que parpadean.
+// Un par de ojos brillantes en la oscuridad (susto ambiental): no hay cuerpo, solo dos brasas rasgadas que parpadean.
 
 import * as THREE from "three";
 import { FACE_COLORS, type FaceKind } from "../gfx/faces";
+import { disposeObject, emberMaterial, haloMaterial } from "./materials";
 
 export class EyesView {
   readonly group = new THREE.Group();
-  private mats: THREE.MeshBasicMaterial[] = [];
-  private halos: THREE.MeshBasicMaterial[] = [];
-  private alpha = 0;
+  private readonly ember = emberMaterial(0xffffff);
+  private readonly glow = haloMaterial(0xffffff, 0.4);
+  /** Cada ojo se cierra aplastandose, como un parpado. */
+  private readonly lids: THREE.Group[] = [];
 
   constructor() {
-    const core = new THREE.SphereGeometry(0.045, 12, 8);
-    const halo = new THREE.SphereGeometry(0.15, 12, 8);
-    for (const sx of [-0.17, 0.17]) {
-      const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, depthWrite: false });
-      const h = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.25 });
-      const e = new THREE.Mesh(core, m);
-      const o = new THREE.Mesh(halo, h);
-      e.position.x = o.position.x = sx;
-      this.group.add(e, o);
-      this.mats.push(m);
-      this.halos.push(h);
+    const ball = new THREE.SphereGeometry(0.05, 18, 12), slit = new THREE.SphereGeometry(0.02, 10, 8), black = new THREE.MeshBasicMaterial({ color: 0x040201 });
+    for (const sx of [-1, 1]) {
+      const lid = new THREE.Group(), eye = new THREE.Mesh(ball, this.ember), pupil = new THREE.Mesh(slit, black), halo = new THREE.Sprite(this.glow);
+      eye.scale.set(1.45, 0.86, 0.6);
+      pupil.position.z = 0.026; pupil.scale.set(0.42, 1.75, 0.5);
+      halo.scale.setScalar(0.42);
+      lid.add(eye, pupil);
+      lid.position.x = halo.position.x = sx * 0.17;
+      lid.rotation.z = sx * 0.3; // el lagrimal mas bajo: ceno fruncido
+      this.lids.push(lid);
+      this.group.add(lid, halo);
     }
     this.group.visible = false;
   }
@@ -29,25 +31,19 @@ export class EyesView {
   place(x: number, y: number, z: number, tx: number, tz: number, kind: FaceKind): void {
     this.group.position.set(x, y, z);
     this.group.rotation.y = Math.atan2(tx - x, tz - z);
-    const c = new THREE.Color(FACE_COLORS[kind].glow).multiplyScalar(2.6);
-    for (const m of this.mats) m.color.copy(c);
-    for (const h of this.halos) h.color.copy(c);
+    this.ember.color.set(FACE_COLORS[kind].glow).multiplyScalar(3);
+    this.glow.color.set(FACE_COLORS[kind].glow);
   }
 
-  /** 0..1: opacidad (los parpadeos la bajan a 0 un instante). */
+  /** 0 = cerrados, 1 = abiertos. */
   setAlpha(a: number): void {
-    this.alpha = Math.max(0, Math.min(1, a));
-    this.group.visible = this.alpha > 0.01;
-    for (const m of this.mats) m.opacity = this.alpha;
-    for (const h of this.halos) h.opacity = 0.25 * this.alpha;
+    const open = Math.max(0, Math.min(1, a));
+    this.group.visible = open > 0.01;
+    for (const l of this.lids) l.scale.y = Math.max(0.02, open);
+    this.glow.opacity = 0.4 * open;
   }
 
   get visible(): boolean { return this.group.visible; }
 
-  dispose(): void {
-    const geos = new Set<THREE.BufferGeometry>();
-    this.group.traverse((o) => { const m = o as THREE.Mesh; if (m.geometry) geos.add(m.geometry); });
-    geos.forEach((g) => g.dispose());
-    for (const m of [...this.mats, ...this.halos]) m.dispose();
-  }
+  dispose(): void { disposeObject(this.group); }
 }

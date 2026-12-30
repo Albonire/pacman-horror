@@ -285,12 +285,12 @@ describe("Audio Posicional 3D HRTF, Susurros Sinteticos y Esfuerzo Fisico", () =
     expect(S.live).toBe(0);
 
     const oscsBefore = createdOscs.length;
-    S.tone({ f0: 220, dur: 0.2, gain: 0.1 });
+    S.tone({ f0: 220, dur: 0.2, vol: 0.1 });
     S.formantVoice({
       f0: 140,
       dur: 0.3,
-      gain: 0.12,
-      distort: true,
+      vol: 0.12,
+      dist: true,
       formants: [[500, 6, 1], [1200, 8, 0.8], [2400, 10, 0.5]],
     });
     expect(S.live).toBe(2);
@@ -301,6 +301,63 @@ describe("Audio Posicional 3D HRTF, Susurros Sinteticos y Esfuerzo Fisico", () =
       o.onended?.();
     }
     expect(S.live).toBe(0);
+  });
+
+  /** Accesos internos del motor que las pruebas necesitan. */
+  interface Inner {
+    S: Synth;
+    buf: Float32Array | null;
+    voices: Map<number, GhostVoice>;
+    lastRebuild: number;
+    lastChoppyNote: number;
+    hiccups: number[];
+    wantsFresh: string | null;
+    meter(dt: number): void;
+    kick(e?: unknown): void;
+  }
+
+  it("si la salida queda en NaN monta un grafo nuevo sobre el mismo AudioContext (no lo cierra)", () => {
+    const { ctx } = makeMockAudioContext();
+    let closed = 0;
+    (ctx as unknown as { close(): Promise<void> }).close = () => { closed++; return Promise.resolve(); };
+    const audio = new HorrorAudio(() => ctx, true);
+    audio.resume();
+    const inner = audio as unknown as Inner;
+    inner.lastRebuild = -100;
+    const first = inner.S;
+    (first as unknown as { analyser: { getFloatTimeDomainData(a: Float32Array): void } }).analyser.getFloatTimeDomainData = (a) => { a.fill(NaN); };
+    for (let i = 0; i < 4; i++) inner.meter(0.5);
+    expect(inner.S).not.toBe(first);
+    expect(inner.S.ctx).toBe(first.ctx);
+    expect(closed).toBe(0);
+  });
+
+  it("un reloj parado solo crea un contexto nuevo dentro de un gesto real del usuario", () => {
+    const made: AudioContext[] = [];
+    const audio = new HorrorAudio(() => { const c = makeMockAudioContext().ctx; made.push(c); return c; }, true);
+    audio.resume();
+    const inner = audio as unknown as Inner;
+    inner.lastRebuild = -100;
+    inner.wantsFresh = "prueba";
+    inner.kick({ isTrusted: false, type: "keydown" });
+    inner.kick({ isTrusted: true, type: "focus" });
+    expect(made.length).toBe(1);
+    const g = globalThis as unknown as { navigator?: { userActivation?: { isActive: boolean } } };
+    const active = g.navigator?.userActivation?.isActive;
+    if (active === undefined) {
+      inner.kick({ isTrusted: true, type: "keydown" });
+      expect(made.length).toBe(2);
+      expect(inner.S.ctx).toBe(made[1]);
+    }
+  });
+
+  it("la espacializacion ligera cambia HRTF por equalpower sin recrear la voz", () => {
+    const { ctx, createdPanners } = makeMockAudioContext();
+    const v = new GhostVoice(new Synth(ctx), 1);
+    const pan = createdPanners[createdPanners.length - 1];
+    expect(pan.panningModel).toBe("HRTF");
+    v.setLight(true);
+    expect(pan.panningModel).toBe("equalpower");
   });
 });
 

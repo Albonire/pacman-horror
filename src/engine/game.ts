@@ -10,27 +10,32 @@ import type { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js
 
 import { HorrorAudio } from "../audio/engine";
 import type { AudioFrame, GameAudio } from "../audio/types";
-import { CAMPAIGN, type LevelDef } from "../config/campaign";
+import { CAMPAIGN, FRUIT_NAMES, type LevelDef } from "../config/campaign";
 import * as K from "../config/constants";
 import { DIFFICULTIES, type DifficultyId } from "../config/difficulty";
 import { THEMES, type ThemeTextures, type ThemeVisual } from "../gfx/themes";
 import { disposeTexSet, setAnisotropy } from "../gfx/texkit";
-import type { FaceKind } from "../gfx/faces";
+import { FACE_COLORS, type FaceKind } from "../gfx/faces";
 import type { SimEvent } from "../sim/events";
 import { rayDistance } from "../sim/collision";
-import { BITE_COOLDOWN, Simulation } from "../sim/simulation";
+import { Simulation, STREAK_TIERS } from "../sim/simulation";
+import { bestRank, rankOf } from "../sim/rank";
+import { applyPacts, dailyKey, dailySeed, descentLevel, offerPacts, pactById, restLife } from "../config/descent";
+import { TAPES, findTape, ownedTapes, tapeId } from "../config/tapes";
 import "./lightFix";
 import { ScareDirector } from "./director";
 import { EyesView } from "./eyesView";
 import { disposeFaceCache, GhostView } from "./ghostView";
 import { triggerBiteHaptics } from "./haptics";
 import { Input } from "./input";
-import { LevelView } from "./levelView";
+import { fieldOptions, LevelView } from "./levelView";
+import { applyLightField, lfUniforms } from "./lightField";
+import { Dust, Puffs } from "./atmosphere";
 import { sharedUniforms } from "./materials";
-import { PacManBody, PovJaws } from "./pacman";
+import { PovJaws } from "./jaws";
+import { PacManBody } from "./pacman";
 import { ParticlePool } from "./particles";
 import { applyFx, defaultFx, makeFinalPass, makeSanitizePass, type FxState } from "./postfx";
-import { FruitView } from "./props";
 import { Radar } from "./radar";
 import { CameraRig } from "./rig";
 import { ScareSystem } from "./scare";
@@ -39,7 +44,7 @@ import {
   clamp, DEFAULT_PROGRESS, DEFAULT_SETTINGS, saveProgress, saveSettings,
   type Progress, type Quality, type Settings,
 } from "./settings";
-import type { GameCallbacks, HudApi, HudState, Phase, RunSummary } from "./types";
+import type { GameCallbacks, HudApi, HudState, Phase, RunMode, RunSummary } from "./types";
 
 export interface GameInit {
   container: HTMLElement;
@@ -55,6 +60,11 @@ export interface GameInit {
 }
 
 interface RunState {
+  mode: RunMode;
+  /** Descenso: semilla, pactos firmados y dia al que pertenece (modo diario). */
+  seed: number;
+  pacts: string[];
+  dayKey: string;
   diff: DifficultyId;
   levelIndex: number;
   score: number;
@@ -66,6 +76,25 @@ interface RunState {
   deaths: number;
 }
 
+/** Semiangulo del haz de la linterna (rad). El perfil (nucleo, corona y derrame) esta en `lightFix.ts`. */
+const BEAM_ANGLE = 0.66;
+/** Luz de los fantasmas, pellets y brillo propio que pasa al campo de luz por unidad de intensidad. */
+const GLOW_GAIN = 0.1;
+/** Intensidad de la linterna con la bateria llena y luz que devuelve el aire dentro del haz. */
+const BEAM_POWER = 17;
+const BEAM_HAZE = 0.0016;
+/** Parte de la luz ambiente del tema que queda: la iluminacion la da el campo de luz, no un relleno uniforme. */
+const AMBIENT_KEEP = 0.5;
+/** Luz que el aire recoge por metro (charcos de luz bajo las lamparas). */
+const AIR_GLOW = 0.02;
+
+/** Avance (0..1) de la racha dentro del escalon actual; 1 en el ultimo. */
+function streakProgress(n: number): number {
+  let from = 0;
+  for (const t of STREAK_TIERS) { if (n < t) return (n - from) / (t - from); from = t; }
+  return 1;
+}
+
 const nextFrame = () => new Promise<void>((r) => setTimeout(r, 0));
 
 export class Game {
@@ -75,7 +104,8 @@ export class Game {
   readonly rig: CameraRig;
   readonly input: Input;
   readonly particles = new ParticlePool(480);
-  private smoke = new ParticlePool(380, false);
+  private smoke = new Puffs(200);
+  private dust: Dust | null = null;
   readonly fx: FxState = defaultFx();
 
   audio: GameAudio;
@@ -96,7 +126,6 @@ export class Game {
   private pacman: PacManBody;
   private radar: Radar;
   private scare: ScareSystem;
-  private fruit = new FruitView();
   private ghostViews: GhostView[] = [];
   private apparitions = new Map<number, GhostView>();
   private director: ScareDirector | null = null;
@@ -104,7 +133,7 @@ export class Game {
 
   private hemi = new THREE.HemisphereLight(0x887755, 0x221810, 0.9);
   private ambient = new THREE.AmbientLight(0x332a18, 0.5);
-  private headlamp = new THREE.SpotLight(0xfff0c0, 60, 34, 0.5, 0.75, 2);
+  private headlamp = new THREE.SpotLight(0xfff0c0, 0, 40, BEAM_ANGLE, 1, 1.4);
   private headTarget = new THREE.Object3D();
   private headDist = 6;
   /** Controlador de resolucion dinamica y estadisticas de frame. */
@@ -117,10 +146,11 @@ export class Game {
   private sizeW = 0;
   private sizeH = 0;
   private sizeDpr = 1;
-  private glow = new THREE.PointLight(0xffd23a, 2.2, 5, 2);
-  private ghostLights: THREE.PointLight[] = [];
+  private readonly selfGlow = new THREE.Color(0xffd23a);
+  private readonly bounceColor = new THREE.Color();
+  /** Luz de la linterna que rebota en lo que tiene delante (posicion en el suelo y nivel). */
+  private bounce = { x: 0, z: 0, level: 0 };
   private eyes = new EyesView();
-  private pelletLight = new THREE.PointLight(0xffa22e, 0, 9, 2);
 
   private raf = 0;
   private timer = 0;
@@ -161,7 +191,10 @@ export class Game {
   private lastWrapT = -10;
   private levelTime = 0;
   private attractX = 0;
-  private dustTimer = 0;
+  private watchT = 0;
+  private watchN = 0;
+  private mistT = 0;
+  private steamAcc = 0;
 
   constructor(init: GameInit) {
     this.container = init.container;
@@ -199,16 +232,10 @@ export class Game {
     this.headlamp.shadow.bias = -0.0005;
     this.headlamp.shadow.normalBias = 0.02;
     this.headlamp.target = this.headTarget;
-    this.scene.add(this.headlamp, this.headTarget, this.glow, this.pelletLight);
-    for (let i = 0; i < 2; i++) {
-      const l = new THREE.PointLight(0xff3020, 0, 8, 2);
-      this.ghostLights.push(l);
-      this.scene.add(l);
-    }
+    this.scene.add(this.headlamp, this.headTarget);
     this.scene.add(this.particles.points);
-    this.smoke.material.uniforms.uSoft.value = 0.02;
+    lfUniforms.uBeamCos.value = Math.cos(BEAM_ANGLE);
     this.scene.add(this.smoke.points);
-    this.scene.add(this.fruit.group);
     this.scene.add(this.eyes.group);
 
     this.pacman = new PacManBody();
@@ -287,15 +314,21 @@ export class Game {
       this.enterLevel();
       return;
     }
-    await this.loadLevel(0, "normal", null);
+    await this.loadLevel(this.menuLevel, "normal", null);
     this.setPhase("menu");
   }
 
+  /** El menu se pasea por el ala mas honda a la que has llegado. */
+  private get menuLevel(): number { return clamp(this.progress.unlocked, 0, CAMPAIGN.length - 1); }
+
   /** Comienza una partida nueva en el nivel indicado. */
-  async startRun(diff: DifficultyId, levelIndex = 0): Promise<void> {
+  async startRun(diff: DifficultyId, levelIndex = 0, mode: RunMode = "campaign"): Promise<void> {
     this.audio.resume();
     const d = DIFFICULTIES[diff];
+    const dayKey = mode === "daily" ? dailyKey() : "";
     this.run = {
+      mode, dayKey, pacts: [],
+      seed: mode === "daily" ? dailySeed(dayKey) : (Math.random() * 0xffffffff) >>> 0,
       diff, levelIndex, score: 0, lives: d.lives, levelStartScore: 0, levelStartLives: d.lives,
       totalTime: 0, ghostsEaten: 0, deaths: 0,
     };
@@ -314,6 +347,7 @@ export class Game {
     this.rig.pitch = 0;
     this.hud.setVisible(true);
     this.setPhase("playing");
+    if (this.run && this.run.mode !== "campaign") this.saveDescent();
     if (this.input.needsLock) this.input.requestLock();
     this.lockHintT = 0;
     this.hud.message(`${this.level.subtitle}: devora todos los nodos`, 4);
@@ -345,6 +379,8 @@ export class Game {
   /** Reinicia el nivel actual conservando la dificultad (puntuacion del inicio del nivel). */
   async restartLevel(): Promise<void> {
     if (!this.run) return;
+    // un descenso no se repite por pisos: reintentar es bajar otra vez desde arriba
+    if (this.run.mode !== "campaign") { await this.startRun(this.run.diff, 0, this.run.mode); return; }
     const d = DIFFICULTIES[this.run.diff];
     this.run.score = this.run.levelStartScore;
     this.run.lives = Math.max(this.run.levelStartLives, d.lives);
@@ -352,12 +388,21 @@ export class Game {
     this.setPhase("briefing");
   }
 
-  async nextLevel(): Promise<void> {
+  /** Siguiente nivel o piso. En el descenso, `pact` es la carta elegida (o ninguna). */
+  async nextLevel(pact?: string): Promise<void> {
     if (!this.run || !this.sim) return;
     this.run.score = this.sim.score;
     this.run.lives = this.sim.lives;
     const next = this.run.levelIndex + 1;
-    if (next >= CAMPAIGN.length) { this.setPhase("victory"); return; }
+    if (this.run.mode !== "campaign") {
+      if (this.restLife) this.run.lives++;
+      const p = pact ? pactById(pact) : undefined;
+      if (p) {
+        this.run.pacts.push(p.id);
+        this.run.lives = Math.max(1, this.run.lives + (p.lives ?? 0));
+        this.audio.playPact();
+      }
+    } else if (next >= CAMPAIGN.length) { this.setPhase("victory"); return; }
     this.run.levelIndex = next;
     this.run.levelStartScore = this.run.score;
     this.run.levelStartLives = this.run.lives;
@@ -372,27 +417,52 @@ export class Game {
     this.hud.setVisible(false);
     this.run = null;
     this.audio.resume();
-    await this.loadLevel(0, "normal", null);
+    await this.loadLevel(this.menuLevel, "normal", null);
     this.setPhase("menu");
   }
 
   /** Salta directamente a un nivel (selector de niveles). */
   async startAt(diff: DifficultyId, levelIndex: number): Promise<void> { await this.startRun(diff, levelIndex); }
 
-  get level(): LevelDef { return CAMPAIGN[this.sim?.level.id ?? 0]; }
-  get isFinalLevel(): boolean { return (this.run?.levelIndex ?? 0) >= CAMPAIGN.length - 1; }
+  get level(): LevelDef { return this.sim?.level ?? CAMPAIGN[0]; }
+  private get restLife(): boolean {
+    return !!this.run && !!this.sim && this.run.mode !== "campaign" && restLife(this.run.levelIndex + 1, this.sim.stats.deaths, this.sim.lives);
+  }
+  /** Record con el que se compara la partida actual segun el modo. */
+  private get record(): number {
+    const d = this.progress.descent;
+    if (this.run?.mode === "daily") return d.dailyKey === this.run.dayKey ? d.dailyScore : 0;
+    return this.run?.mode === "descent" ? d.bestScore : this.progress.highScore;
+  }
+  get isFinalLevel(): boolean { return this.run?.mode !== "descent" && this.run?.mode !== "daily" && (this.run?.levelIndex ?? 0) >= CAMPAIGN.length - 1; }
 
   summary(): RunSummary {
     const sim = this.sim;
     const run = this.run;
     const score = sim ? sim.score : 0;
+    const depth = (run?.levelIndex ?? 0) + 1;
+    const tapes = ownedTapes(this.level.theme, this.progress.tapes).filter(Boolean).length;
+    const r = rankOf({
+      deaths: sim?.stats.deaths ?? 0, timeSeconds: sim?.time ?? 0, totalDots: sim?.totalDots ?? 0, tapes,
+      bestStreak: sim?.stats.bestStreak ?? 1, ghostsEaten: sim?.stats.ghostsEaten ?? 0, nearMisses: sim?.stats.nearMisses ?? 0,
+    });
+    const d = this.progress.descent;
     return {
+      mode: run?.mode ?? "campaign",
+      rank: r.rank, par: r.par, newRank: this.newRank,
+      bestStreak: sim?.stats.bestStreak ?? 1,
+      nearMisses: sim?.stats.nearMisses ?? 0,
+      tapes, depth,
+      bestDepth: run?.mode === "daily" ? (d.dailyKey === run.dayKey ? d.dailyDepth : 0) : d.bestDepth,
+      pacts: run?.pacts ?? [],
+      offers: run && run.mode !== "campaign" ? offerPacts(run.seed, depth, run.pacts, sim?.lives ?? 1) : [],
+      restLife: this.restLife,
       difficulty: run?.diff ?? "normal",
       levelIndex: run?.levelIndex ?? 0,
       levelName: this.level.name,
       score,
-      highScore: this.progress.highScore,
-      newHighScore: score > 0 && score >= this.progress.highScore,
+      highScore: this.record,
+      newHighScore: score > 0 && score >= this.record,
       lives: sim?.lives ?? 0,
       timeSeconds: sim?.time ?? 0,
       ghostsEaten: sim?.stats.ghostsEaten ?? 0,
@@ -429,8 +499,8 @@ export class Game {
     const aniso = q === "high" ? 8 : q === "medium" ? 4 : 2;
     setAnisotropy(aniso);
     for (const t of this.texCache.values()) {
-      for (const set of [t.wall, t.floor, t.ceiling]) for (const tex of [set.map, set.normal, set.rough, set.emissive]) {
-        if (tex && tex.anisotropy !== aniso) { tex.anisotropy = aniso; tex.needsUpdate = true; }
+      for (const set of [t.wall, t.floor, t.ceiling]) for (const tex of set.live) {
+        if (tex.anisotropy !== aniso) { tex.anisotropy = aniso; tex.needsUpdate = true; }
       }
     }
     this.renderer.shadowMap.enabled = q !== "low";
@@ -440,10 +510,11 @@ export class Game {
     this.headlamp.shadow.map = null;
     this.bloom.enabled = q !== "low";
     this.sanitize.enabled = q !== "low"; // sin bloom no hay desenfoque que propague un NaN
-    // luces puntuales extra: cada una cuesta en todos los fragmentos de pared y suelo
-    const ghostLights = q === "high" ? 2 : q === "medium" ? 1 : 0;
-    this.ghostLights.forEach((l, i) => { l.visible = i < ghostLights; });
-    this.pelletLight.visible = q !== "low";
+    // polvo: la cantidad depende de la calidad
+    this.dust?.dispose();
+    if (this.dust) this.scene.remove(this.dust.points);
+    this.dust = new Dust(q === "high" ? 1500 : q === "medium" ? 900 : 500);
+    this.scene.add(this.dust.points);
     this.onResize();
     if (persist) { saveSettings(s); this.cb.onSettings(s); }
   }
@@ -464,10 +535,10 @@ export class Game {
     this.clearLevel();
     this.pacman.dispose();
     this.jaws.dispose();
-    this.fruit.dispose();
     this.eyes.dispose();
     this.particles.dispose();
     this.smoke.dispose();
+    this.dust?.dispose();
     for (const t of this.texCache.values()) { disposeTexSet(t.wall); disposeTexSet(t.floor); disposeTexSet(t.ceiling); }
     this.texCache.clear();
     disposeFaceCache();
@@ -504,7 +575,6 @@ export class Game {
     this.apparitions.clear();
     this.director?.dispose();
     this.director = null;
-    this.fruit.hide();
   }
 
   private async loadLevel(index: number, diff: DifficultyId, run: RunState | null): Promise<void> {
@@ -512,9 +582,15 @@ export class Game {
     await nextFrame();
     if (this.disposed) return;
     this.clearLevel();
-    const level = CAMPAIGN[index];
-    const difficulty = DIFFICULTIES[diff];
-    this.sim = new Simulation({ level, difficulty, score: run?.score ?? 0, lives: run?.lives ?? difficulty.lives });
+    const setup = run && run.mode !== "campaign"
+      ? applyPacts(descentLevel(run.seed, index + 1), DIFFICULTIES[diff], run.pacts)
+      : { level: CAMPAIGN[index], diff: DIFFICULTIES[diff], mods: undefined };
+    const { level, diff: difficulty } = setup;
+    this.newRank = false;
+    this.sim = new Simulation({
+      level, difficulty, mods: setup.mods, score: run?.score ?? 0, lives: run?.lives ?? difficulty.lives,
+      tapesOwned: ownedTapes(level.theme, this.progress.tapes),
+    });
     const theme = THEMES[level.theme];
     this.theme = theme;
     await nextFrame();
@@ -525,13 +601,16 @@ export class Game {
     preloadScreamImages();
     this.view = new LevelView(this.sim, theme, tex, this.settings.quality);
     this.scene.add(this.view.group);
+    const opt = fieldOptions(this.settings.quality);
+    applyLightField(this.pacman.group, opt);
+    this.smoke.clear();
     for (const g of this.sim.ghosts) {
-      const gv = new GhostView(g.kind as FaceKind);
+      const gv = new GhostView(g.kind as FaceKind, opt);
       this.scene.add(gv.group);
       this.ghostViews.push(gv);
     }
     for (let k = 0; k < 4; k++) {
-      const av = new GhostView(k as FaceKind);
+      const av = new GhostView(k as FaceKind, opt);
       av.group.visible = false;
       this.scene.add(av.group);
       this.apparitions.set(k, av);
@@ -554,7 +633,33 @@ export class Game {
     this.applyTheme(theme);
     this.audio.setTheme(level.theme);
     this.resetRuntime();
-    await nextFrame();
+    await this.warmUp();
+  }
+
+  /**
+   * Compila y dibuja una vez, tras la pantalla de carga, todo lo que el nivel aun no ensena: apariciones, fruta, tercera
+   * persona, escondites. Si no, cada estreno da un tiron, y suele caer justo en el susto.
+   */
+  private async warmUp(): Promise<void> {
+    const r = this.renderer, views = [[this.scene, this.rig.camera], [this.jaws.scene, this.jaws.camera]] as const;
+    if (this.contextLost) return;
+    r.setRenderTarget(this.composer.renderTarget1); // el programa depende del destino: ha de ser el mismo que en el juego
+    for (const [scene, camera] of views) r.compile(scene, camera);
+    r.setRenderTarget(null);
+    // el controlador compila en paralelo; mientras, la pagina sigue viva
+    const ready = () => (r.info.programs as { isReady?: () => boolean }[] | null)?.every((p) => p.isReady?.() ?? true) ?? true;
+    const limit = performance.now() + 5000;
+    do { await nextFrame(); if (this.disposed) return; } while (!ready() && performance.now() < limit);
+    const hidden: THREE.Object3D[] = [], culled: THREE.Object3D[] = [];
+    for (const [scene] of views) scene.traverse((o) => {
+      if (!o.visible) { o.visible = true; hidden.push(o); }
+      if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); }
+    });
+    r.setRenderTarget(this.composer.renderTarget1);
+    for (const [scene, camera] of views) r.render(scene, camera);
+    r.setRenderTarget(null);
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
   }
 
   private applyTheme(t: ThemeVisual): void {
@@ -577,10 +682,12 @@ export class Game {
     this.tension = 0; this.tensionTarget = 0; this.distField = null;
     this.hitStop = 0; this.outroT = -1; this.dyingGhost = -1;
     this.lightsMul = 1; this.dotStreak = 0; this.levelTime = 0;
+    this.hud.showTape(null);
     this.rig.pitch = 0;
     this.rig.override = null;
     this.rig.trauma = 0;
     this.exhaustFx = 0;
+    this.adapt = 0;
     this.fx.blackout = 0; this.fx.staticNoise = 0; this.fx.flash = 0; this.fx.glitch = 0; this.fx.blur = 0;
     this.rig.mode = "fp";
     this.pacman.group.visible = false;
@@ -619,11 +726,18 @@ export class Game {
   }
 
   private beaconT = 3;
+  /** El rango de este nivel supera al guardado. */
+  private newRank = false;
   private biteReq = false;
   private interactReq = false;
   private freezeHintShown = false;
   /** Cuan dentro de una zona oscura esta el jugador (0..1, suavizado). */
   private darkness = 0;
+  private readonly steamLight = new THREE.Color();
+  private readonly mouth = new THREE.Vector3();
+  private readonly jawLight = new THREE.Color();
+  /** Adaptacion de la vista a la oscuridad (0..1). */
+  private adapt = 0;
   private bite(): void {
     if (this.phase !== "playing" || this.sim?.hidden) return;
     this.jaws.chomp(0.62);
@@ -762,13 +876,36 @@ export class Game {
     const sim = this.sim!;
     this.attractX += dt * 0.55;
     const lim = sim.maze.tunnelLimit - 2;
-    if (this.attractX > lim) this.attractX = -lim;
+    if (this.attractX > lim) { this.attractX = -lim; this.watchT = 0; }
+    if (this.phase === "menu") this.updateWatcher(dt, lim);
     const z = sim.maze.cellToWorld(0, sim.maze.tunnelRow).z;
     const pos = new THREE.Vector3(this.attractX, K.EYE_H + Math.sin(this.time * 0.9) * 0.015, z + Math.sin(this.time * 0.31) * 0.25);
-    const tgt = new THREE.Vector3(this.attractX + 6, K.EYE_H + 0.05 + Math.sin(this.time * 0.4) * 0.05, z + Math.sin(this.time * 0.2) * 0.5);
+    // en pantallas anchas el pasillo queda a la derecha, donde no hay texto
+    const aside = this.phase === "menu" ? -2.3 * clamp((this.rig.camera.aspect - 1) / 0.6, 0, 1) : 0;
+    const tgt = new THREE.Vector3(this.attractX + 6, K.EYE_H + 0.05 + Math.sin(this.time * 0.4) * 0.05, z + aside + Math.sin(this.time * 0.2) * 0.35);
     this.rig.override = { pos, target: tgt, fov: this.rig.vfov(this.settings.fov), roll: Math.sin(this.time * 0.5) * 0.01 };
-    this.view!.update({ time: this.time, dt, playerX: pos.x, playerZ: pos.z, lightsMul: 1, powered: false, exitUnlocked: false, zoneLit: sim.zoneLit.map(() => 5), ghosts: [], hiddenIndex: -1 });
     if (this.phase === "menu" || this.phase === "briefing" || this.phase === "loading") this.audio.update(this.audioFrame(0));
+  }
+
+  /** Menu: de vez en cuando la luz falla y, al volver, hay alguien de pie en el pasillo. Cada vez mas cerca. */
+  private updateWatcher(dt: number, lim: number): void {
+    const sim = this.sim!;
+    const APPEAR = 8, LEAVE = 13.5, CYCLE = 19, DIP = 0.2;
+    const t0 = this.watchT;
+    this.watchT += dt;
+    const t = this.watchT;
+    const g = sim.ghosts[this.watchN % sim.ghosts.length];
+    if (t0 < APPEAR && t >= APPEAR) {
+      const x = this.attractX + [10, 8.2, 6.8][this.watchN % 3];
+      if (x < lim) {
+        const w = sim.maze.cellToWorld(0, sim.maze.tunnelRow);
+        g.mode = "chase"; g.frozen = true; g.x = x; g.z = w.z;
+      }
+    }
+    if (t0 < LEAVE && t >= LEAVE) { g.frozen = false; g.resetToSpawn(sim.maze, "dormant"); }
+    if (t >= CYCLE) { this.watchT = 0; this.watchN++; }
+    const dip = (a: number) => t > a - DIP && t < a + DIP * 0.4;
+    this.lightsMul = dip(APPEAR) || dip(LEAVE) || t < 0.1 ? 0.03 : 1;
   }
 
   // -------------------------------------------------------------------------------------
@@ -810,7 +947,7 @@ export class Game {
       hideKind === "vent" ? `${keyTag} meterte en el conducto` :
       hideKind === "table" ? `${keyTag} esconderte bajo la mesa` :
       `${keyTag} esconderte en el armario`;
-    const interactHint = ih === "hide" ? hideLabel : ih === "switch" ? `${keyTag} encender la luz (hace ruido)` : ih === "leave" ? null : null; // dentro del escondite la ayuda va en la etiqueta inferior, no en el centro
+    const interactHint = ih === "tape" ? `${keyTag} recoger la cinta (suena en alto)` : ih === "hide" ? hideLabel : ih === "switch" ? `${keyTag} encender la luz (hace ruido)` : ih === "leave" ? null : null; // dentro del escondite la ayuda va en la etiqueta inferior, no en el centro
     if (this.input.needsLock && !this.input.locked) {
       this.lockHintT += dt;
       if (interactHint) this.hud.showHint(interactHint);
@@ -833,40 +970,6 @@ export class Game {
     this.biteReq = false; this.interactReq = false;
     this.levelTime += dt;
     if (this.run) this.run.totalTime += dt;
-
-    // dentro del armario: motas de polvo lentas en los haces que se cuelan por los listones
-    if (sim.hidden) {
-      this.dustTimer += dt;
-      if (this.dustTimer > 0.18) {
-        this.dustTimer = 0;
-        const fwd = this.rig.forward;
-        const d = 0.25 + Math.random() * 0.5;
-        this.particles.emit(
-          this.rig.position.x + fwd.x * d + (Math.random() - 0.5) * 0.3, this.rig.position.y + (Math.random() - 0.5) * 0.35, this.rig.position.z + fwd.z * d + (Math.random() - 0.5) * 0.3,
-          (Math.random() - 0.5) * 0.02, 0.008 + Math.random() * 0.01, (Math.random() - 0.5) * 0.02, 3 + Math.random() * 3, 0.012 + Math.random() * 0.012, 0xffe3b0, 0, 0.98,
-        );
-      }
-    }
-    // motas de polvo flotando en el haz de la linterna
-    if (p.lightOn && this.rig.mode === "fp" && !sim.hidden) {
-      this.dustTimer += dt;
-      if (this.dustTimer > 0.055) {
-        this.dustTimer = 0;
-        const fwd = this.rig.forward;
-        const len = Math.hypot(fwd.z, fwd.x) || 1;
-        const rx = fwd.z / len, rz = -fwd.x / len;
-        const dist = 1.2 + Math.random() * 3.5;
-        const spreadX = (Math.random() - 0.5) * 0.8 * (dist / 3);
-        const spreadY = (Math.random() - 0.5) * 0.6 * (dist / 3);
-        const px = this.rig.position.x + fwd.x * dist + rx * spreadX;
-        const py = clamp(this.rig.position.y + fwd.y * dist + spreadY, 0.15, 2.65);
-        const pz = this.rig.position.z + fwd.z * dist + rz * spreadX;
-        const vx = (Math.random() - 0.5) * 0.05 + fwd.x * 0.03;
-        const vy = (Math.random() - 0.5) * 0.04 + 0.015;
-        const vz = (Math.random() - 0.5) * 0.05 + fwd.z * 0.03;
-        this.particles.emit(px, py, pz, vx, vy, vz, 2.8 + Math.random() * 2.0, 0.035 + Math.random() * 0.035, 0xffebcc, 0, 0.96);
-      }
-    }
 
     this.handleEvents(sim.drainEvents());
     this.director?.update(dt);
@@ -953,7 +1056,7 @@ export class Game {
       switch (e.type) {
         case "dot": {
           const [cx, cy] = sim.maze.worldToCell(e.x, e.z);
-          view.eatDot(cy * sim.maze.W + cx);
+          view.dots.eat(cy * sim.maze.W + cx);
           this.dotStreak++; this.dotStreakT = 0.9;
           this.audio.playDot(this.dotStreak);
           this.jaws.chomp(0.2); this.pacman.chomp(0.5);
@@ -977,6 +1080,7 @@ export class Game {
           break;
         case "ghostEaten": {
           this.audio.playGhostEaten(e.combo);
+          this.jaws.stain(FACE_COLORS[e.ghost as FaceKind].base);
           this.hitStop = 0.1;
           this.rig.addTrauma(0.45);
           this.fx.glitch = Math.max(this.fx.glitch, 0.7);
@@ -987,13 +1091,13 @@ export class Game {
           break;
         }
         case "fruitSpawn":
-          this.fruit.show(e.x, e.z);
+          view.fruit.show(e.x, e.z);
           this.audio.playFruitSpawn();
-          this.hud.message(`Ha aparecido: ${this.level.fruitName}`, 2.2, "info");
+          this.hud.message(`Ha aparecido: ${FRUIT_NAMES[this.level.fruit]}`, 2.2, "info");
           break;
-        case "fruitExpire": this.fruit.hide(); break;
+        case "fruitExpire": view.fruit.hide(); break;
         case "fruitEaten": {
-          this.fruit.hide();
+          view.fruit.hide();
           this.audio.playFruit();
           this.particles.burst(e.x, 0.9, e.z, 30, 2.6, 0.9, 0.08, 0xff4a4a, 1);
           const sp = this.project(e.x, 1.2, e.z);
@@ -1044,6 +1148,34 @@ export class Game {
           this.rig.addTrauma(0.2);
           this.hud.message(e.alerted > 0 ? "La luz vuelve... y algo te oyó" : "La luz vuelve unos segundos", 2.4, e.alerted > 0 ? "warn" : "info");
           break;
+        case "streak":
+          this.audio.playStreak(e.mult);
+          this.hud.popup(`RACHA x${e.mult}`, "combo", 0.5, 0.3);
+          this.rig.fovPunch = Math.max(this.rig.fovPunch, 1.5 + e.mult * 0.8);
+          break;
+        case "streakLost":
+          this.audio.playStreakLost();
+          break;
+        case "nearMiss":
+          this.audio.playNearMiss();
+          this.rig.addTrauma(0.22);
+          this.fx.aberration = Math.max(this.fx.aberration, 0.5);
+          this.hud.popup(`POR UN PELO +${e.points}`, "bonus", 0.5, 0.36);
+          break;
+        case "tape": {
+          const tape = findTape(sim.level.theme, e.index);
+          this.particles.burst(e.x, 0.3, e.z, 12, 1.2, 0.6, 0.05, 0xff6a4a, 0.4);
+          this.hud.popup(`+${e.points}`, "bonus");
+          if (!tape) break;
+          this.audio.playTape(["BRUNO", "PETRA", "ÍÑIGO", "CLAUDIO"].indexOf(tape.who) >>> 0);
+          if (!this.progress.tapes.includes(tape.id)) {
+            this.progress = { ...this.progress, tapes: [...this.progress.tapes, tapeId(sim.level.theme, e.index)] };
+            saveProgress(this.progress);
+          }
+          this.hud.showTape(tape, this.progress.tapes.length, TAPES.length, 11);
+          if (e.alerted > 0) this.hud.message("La cinta suena... y algo la ha oído", 2.4, "warn");
+          break;
+        }
         case "gasp":
           this.audio.playGasp();
           this.rig.addTrauma(0.25);
@@ -1088,11 +1220,11 @@ export class Game {
           const d = Math.hypot(e.x - sim.player.x, e.z - sim.player.z);
           if (d < 22) {
             this.audio.playSteamBurst(e.x, 1.2, e.z);
-            for (let k = 0; k < 14; k++) {
+            for (let k = 0; k < 10; k++) {
               this.smoke.emit(
                 e.x + (Math.random() - 0.5) * 0.5, 0.8 + Math.random() * 0.7, e.z + (Math.random() - 0.5) * 0.5,
-                (Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 0.8, (Math.random() - 0.5) * 1.4,
-                2.0 + Math.random() * 1.0, 0.68 + Math.random() * 0.35, 0x9c968e, -0.04, 0.85,
+                (Math.random() - 0.5) * 2.2, 0.3 + Math.random() * 0.8, (Math.random() - 0.5) * 2.2,
+                1.8 + Math.random() * 1.0, 1.6 + Math.random() * 0.8, 0.4, 0.5, 1.6,
               );
             }
           }
@@ -1121,10 +1253,8 @@ export class Game {
           this.hud.message("Apagón general de zona: busca el interruptor [E]", 3.4, "warn");
           break;
         case "mazeShift": {
-          view.rebuildWalls(sim.maze);
-          const fromIdx = e.closed[1] * sim.maze.W + e.closed[0];
-          const toIdx = e.opened[1] * sim.maze.W + e.opened[0];
-          view.moveDot(fromIdx, toIdx, e.x, e.z);
+          view.rebuildWalls(sim.maze, [e.closed, e.opened]);
+          view.dots.sync(sim.dotGrid);
           this.audio.playMazeShift(e.x, 1.2, e.z);
           this.rig.addTrauma(0.18);
           this.fx.aberration = Math.max(this.fx.aberration, 0.55);
@@ -1189,7 +1319,7 @@ export class Game {
 
   private respawnView(): void {
     for (const gv of this.ghostViews) { gv.group.scale.setScalar(1); }
-    this.fruit.hide();
+    this.view?.fruit.hide();
     this.dyingGhost = -1;
   }
 
@@ -1215,9 +1345,29 @@ export class Game {
     this.sim!.player.vx *= 0.9;
   }
 
+  /** Guarda la marca del descenso (libre o del dia) si mejora la anterior. */
+  private saveDescent(): void {
+    const sim = this.sim, run = this.run;
+    if (!sim || !run || run.mode === "campaign") return;
+    const d = { ...this.progress.descent };
+    const depth = run.levelIndex + 1;
+    if (run.mode === "daily") {
+      const same = d.dailyKey === run.dayKey;
+      d.dailyKey = run.dayKey;
+      d.dailyDepth = Math.max(same ? d.dailyDepth : 0, depth);
+      d.dailyScore = Math.max(same ? d.dailyScore : 0, sim.score);
+    } else {
+      d.bestDepth = Math.max(d.bestDepth, depth);
+      d.bestScore = Math.max(d.bestScore, sim.score);
+    }
+    this.progress = { ...this.progress, descent: d };
+    saveProgress(this.progress);
+  }
+
   private saveHigh(): void {
     const sim = this.sim;
     if (!sim) return;
+    if (this.run && this.run.mode !== "campaign") { this.saveDescent(); return; }
     if (sim.score > this.progress.highScore) {
       this.progress = { ...this.progress, highScore: sim.score };
       saveProgress(this.progress);
@@ -1227,11 +1377,16 @@ export class Game {
   private saveLevelProgress(): void {
     const sim = this.sim, run = this.run;
     if (!sim || !run) return;
+    if (run.mode !== "campaign") { this.saveDescent(); return; }
     const p = { ...this.progress };
     p.highScore = Math.max(p.highScore, sim.score);
     p.unlocked = Math.max(p.unlocked, Math.min(CAMPAIGN.length - 1, run.levelIndex + 1));
     const key = String(run.levelIndex);
     p.bestScoreByLevel = { ...p.bestScoreByLevel, [key]: Math.max(p.bestScoreByLevel[key] ?? 0, sim.score) };
+    const rank = this.summary().rank, prev = p.rankByLevel[key];
+    const top = bestRank(prev, rank);
+    this.newRank = top !== prev;
+    p.rankByLevel = { ...p.rankByLevel, [key]: top };
     if (run.levelIndex >= CAMPAIGN.length - 1) p.completedRuns += 1;
     this.progress = p;
     saveProgress(p);
@@ -1246,44 +1401,35 @@ export class Game {
     const p = sim.player;
     const frightLow = sim.frightTimer > 0 && sim.frightTimer < 2.2;
 
+    // fondo de menu: camara propia y todas las zonas encendidas
+    const idle = this.phase === "menu" || this.phase === "briefing" || this.phase === "loading";
+    const eye = this.rig.camera.position;
     view.update({
-      time: this.time, dt, playerX: p.x, playerZ: p.z,
+      time: this.time, dt, playerX: eye.x, playerZ: eye.z,
+      mouth: this.mouth.set(p.x - Math.sin(p.viewYaw) * 0.3, 0.5, p.z - Math.cos(p.viewYaw) * 0.3),
       lightsMul: this.lightsMul, powered: sim.powered, exitUnlocked: sim.exitUnlocked,
-      zoneLit: sim.zoneLit,
+      zoneLit: idle ? sim.zoneLit.map(() => 5) : sim.zoneLit,
       zoneFlicker: sim.zoneFlicker,
       sectorOutage: sim.sectorOutage,
       steamVents: sim.steamVents,
       ghosts: sim.ghosts.filter((g) => g.lethal).map((g) => ({ x: g.x, z: g.z })),
-      hiddenIndex: sim.hidden ? sim.hideSpots.indexOf(sim.hidden) : -1,
     });
 
     // fantasmas
-    const order: { v: GhostView; d: number; silent: boolean }[] = [];
+    // cada fantasma tine de su color el pasillo por el que viene: se le ve llegar por el resplandor en la esquina
+    const field = view.field;
     sim.ghosts.forEach((g, i) => {
       const gv = this.ghostViews[i];
       if (i === this.dyingGhost && this.phase === "dying") return;
-      gv.update(dt, this.time, g, p.x, p.z, frightLow);
+      gv.update(dt, this.time, g, idle ? eye.x : p.x, idle ? eye.z : p.z, frightLow);
       const d = Math.hypot(g.x - p.x, g.z - p.z);
-      order.push({ v: gv, d, silent: g.silent && d > 4 });
+      if (g.silent && d > 4) return; // en silencio tampoco lo delata su luz
+      field.add(g.x, g.z, gv.glowColor, gv.lightIntensity * GLOW_GAIN);
     });
-    order.sort((a, b) => a.d - b.d);
-    for (let i = 0; i < this.ghostLights.length; i++) {
-      const l = this.ghostLights[i];
-      const o = order[i];
-      if (!o || o.silent || o.v.lightIntensity <= 0) { l.intensity = 0; continue; }
-      l.color.copy(o.v.glowColor);
-      l.position.set(o.v.group.position.x, 1.5, o.v.group.position.z);
-      l.intensity = o.v.lightIntensity;
-    }
-
-    // luz de pellet: la mas cercana sin comer
-    let best = -1, bd = Infinity;
-    view.pellets.forEach((pl, i) => { if (!pl.eaten) { const d = Math.hypot(pl.x - p.x, pl.z - p.z); if (d < bd) { bd = d; best = i; } } });
-    if (best >= 0) {
-      const pl = view.pellets[best];
-      this.pelletLight.position.set(pl.x, 0.9, pl.z);
-      this.pelletLight.intensity = 7 + Math.sin(this.time * 4.2) * 2;
-    } else this.pelletLight.intensity = 0;
+    if (sim.fruit.active) field.add(sim.fruit.x, sim.fruit.z, this.selfGlow, 0.2);
+    field.add(p.x, p.z, this.selfGlow, sim.powered ? 0.5 + 0.12 * Math.sin(this.time * 12) : 0.035);
+    if (this.bounce.level > 0.003) field.add(this.bounce.x, this.bounce.z, this.bounceColor, this.bounce.level, "bounce");
+    field.end();
 
     // aparicion del director
     const fk = this.director?.fake;
@@ -1294,14 +1440,31 @@ export class Game {
     this.darkness += (dTarget - this.darkness) * Math.min(1, dt * 1.8);
     const th = this.theme;
     if (th) {
-      this.hemi.intensity = th.hemiIntensity * (1 - 0.82 * this.darkness);
-      this.ambient.intensity = th.ambientIntensity * (1 - 0.8 * this.darkness);
+      // los ojos se acostumbran: sin linterna (o escondido) en unos segundos se distinguen siluetas; al encenderla se pierde
+      const dark = this.phase === "playing" && (!p.lightOn || !!sim.hidden);
+      this.adapt += ((dark ? 1 : 0) - this.adapt) * Math.min(1, dt * (dark ? 0.55 : 3));
+      const see = 1 + 4.2 * this.adapt;
+      this.hemi.intensity = th.hemiIntensity * AMBIENT_KEEP * (1 - 0.82 * this.darkness) * see;
+      this.ambient.intensity = th.ambientIntensity * AMBIENT_KEEP * (1 - 0.8 * this.darkness) * see;
+      this.view?.setAmbient(this.hemi, this.ambient);
+      lfUniforms.uLfGain.value.x = idle ? 1.8 : 1 + 1.1 * this.adapt;
       const fog = this.scene.fog as THREE.FogExp2 | null;
-      if (fog) fog.density = th.fogDensity * (1 + 0.8 * this.darkness + sim.steamExposure * 1.4);
+      const st = sim.steamExposure;
+      if (fog) {
+        // dentro del vapor la niebla se cierra y se aclara con la luz que haya alli (a oscuras sigue siendo negra)
+        fog.density = th.fogDensity * (1 + 0.6 * this.darkness + st * 5);
+        field.sample(p.x, p.z, this.steamLight);
+        this.steamLight.multiplyScalar(0.12);
+        this.steamLight.r += lfUniforms.uBeamCol.value.r * 0.012;
+        this.steamLight.g += lfUniforms.uBeamCol.value.g * 0.012;
+        this.steamLight.b += lfUniforms.uBeamCol.value.b * 0.012;
+        fog.color.setHex(th.fogColor).lerp(this.steamLight, clamp(st * 1.1, 0, 0.9));
+      }
+      lfUniforms.uLfGain.value.y = AIR_GLOW * (th.fogDensity / 0.055) * (1 + 0.7 * this.darkness + st * 1.5);
     }
 
     // fruta
-    this.fruit.update(dt, p.x, p.z, sim.fruit.timer);
+    view.fruit.update(dt, p.x, p.z, sim.fruit.timer);
 
     this.particles.update(dt);
     this.updateSteam(dt);
@@ -1317,11 +1480,22 @@ export class Game {
     const p = sim.player;
     for (const v of view.vents) {
       if (Math.hypot(v.x - p.x, v.z - p.z) > 16) continue;
-      if (Math.random() < dt * 7) {
-        this.smoke.emit(v.x + (Math.random() - 0.5) * 0.2, 0.4, v.z + (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.5, 0.7 + Math.random() * 0.6, (Math.random() - 0.5) * 0.5, 2.6, 0.9, 0xb4aca4, -0.05, 0.7);
+      if (Math.random() < dt * 3.2) {
+        this.smoke.emit(v.x + (Math.random() - 0.5) * 0.2, 0.3, v.z + (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.4, 0.8 + Math.random() * 0.5, (Math.random() - 0.5) * 0.4, 3.2, 1.5, 0.3, 0.05, 0.7);
       }
     }
-    // Valvulas dinamicas de vapor en los pasillos
+    // neblina rasante: jirones que se arrastran por el suelo y cruzan el haz de la linterna
+    this.mistT -= dt;
+    if (this.mistT <= 0) {
+      this.mistT = (this.settings.quality === "low" ? 0.7 : 0.38) / (1 + 1.4 * this.darkness);
+      const a = Math.random() * Math.PI * 2, r = 2.5 + Math.random() * 7;
+      const [cx, cy] = sim.maze.worldToCell(p.x + Math.cos(a) * r, p.z + Math.sin(a) * r);
+      if (sim.maze.isWalkable(cx, cy)) {
+        const w = sim.maze.cellToWorld(cx, cy);
+        this.smoke.emit(w.x + (Math.random() - 0.5) * 1.2, 0.12 + Math.random() * 0.25, w.z + (Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 0.3, 0.01, (Math.random() - 0.5) * 0.3, 7 + Math.random() * 4, 2.2 + Math.random(), 0.16 + 0.08 * this.darkness, 0.004, 0.15);
+      }
+    }
+    // valvulas dinamicas de vapor en los pasillos
     for (const sv of sim.steamVents) {
       if (sv.state === "idle") continue;
       const dist = Math.hypot(sv.x - p.x, sv.z - p.z);
@@ -1329,33 +1503,22 @@ export class Game {
       const nx = sv.x + sv.wall[0] * (K.CELL * 0.34);
       const nz = sv.z + sv.wall[1] * (K.CELL * 0.34);
       if (sv.state === "warning") {
-        if (Math.random() < dt * 16) {
-          this.smoke.emit(
-            nx, 1.15 + (Math.random() - 0.5) * 0.12, nz,
-            -sv.wall[0] * (1.2 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.4,
-            0.25 + Math.random() * 0.4,
-            -sv.wall[1] * (1.2 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.4,
-            1.1, 0.55, 0xc8c0b8, -0.05, 1.1,
-          );
+        if (Math.random() < dt * 14) {
+          const v = 1.6 + Math.random();
+          this.smoke.emit(nx, 1.15, nz, -sv.wall[0] * v + (Math.random() - 0.5) * 0.3, 0.2, -sv.wall[1] * v + (Math.random() - 0.5) * 0.3, 0.9, 0.7, 0.3, 0.5, 2);
         }
-      } else if (sv.state === "erupting") {
-        const rate = Math.ceil(dt * 38);
-        for (let k = 0; k < rate; k++) {
-          if (Math.random() > dt * 34 && k > 0) continue;
-          this.smoke.emit(
-            nx + (Math.random() - 0.5) * 0.32,
-            0.75 + Math.random() * 0.85,
-            nz + (Math.random() - 0.5) * 0.32,
-            -sv.wall[0] * (1.5 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.8,
-            (Math.random() - 0.35) * 0.75,
-            -sv.wall[1] * (1.5 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.8,
-            1.7 + Math.random() * 0.9,
-            0.65 + Math.random() * 0.38,
-            0xa49e96,
-            -0.03,
-            0.9,
-          );
-        }
+        continue;
+      }
+      // chorro a presion: sale fino y rapido, choca con el otro muro y se abre en una nube que sube
+      this.steamAcc += dt * 26;
+      while (this.steamAcc >= 1) {
+        this.steamAcc -= 1;
+        const v = 4.2 + Math.random() * 2.6, side = (Math.random() - 0.5) * 1.1;
+        this.smoke.emit(
+          nx, 1.05 + Math.random() * 0.2, nz,
+          -sv.wall[0] * v + sv.wall[1] * side, (Math.random() - 0.3) * 0.9, -sv.wall[1] * v + sv.wall[0] * side,
+          1.5 + Math.random() * 1.1, 1.5 + Math.random() * 0.7, 0.42, 0.75, 2.6,
+        );
       }
     }
   }
@@ -1392,6 +1555,7 @@ export class Game {
       this.jaws.update(dt, {
         time: this.time, speed: p.speed, running: p.running, exhausted: p.exhausted, powered: sim.powered,
         yawVel: this.yawVel, pitchVel: this.pitchVel, bobY: (cam.position.y - K.EYE_H), fear: this.tension, glow: this.fx.flash * 0.5,
+        light: this.view!.field.sample(p.x, p.z, this.jawLight), lamp: clamp(this.headlamp.intensity / BEAM_POWER, 0, 1),
       });
     }
 
@@ -1401,7 +1565,7 @@ export class Game {
     const origin = tp ? new THREE.Vector3(p.x, K.EYE_H, p.z) : cam.position;
     head.position.copy(origin);
     this.headTarget.position.copy(origin).addScaledVector(tp ? new THREE.Vector3(-Math.sin(p.viewYaw) * Math.cos(this.rig.pitch), Math.sin(this.rig.pitch), -Math.cos(p.viewYaw) * Math.cos(this.rig.pitch)) : forward, 10);
-    let inten = 34 * clamp(p.battery / 30, 0.0, 1) * (0.6 + 0.4 * clamp(p.battery / 100, 0, 1));
+    let inten = BEAM_POWER * clamp(p.battery / 30, 0.0, 1) * (0.6 + 0.4 * clamp(p.battery / 100, 0, 1));
     if (p.lightOn && p.battery < 22) {
       if (Math.sin(this.time * 31) + Math.sin(this.time * 17) > 1.2 - (22 - p.battery) * 0.04) inten *= 0.15;
     }
@@ -1418,22 +1582,28 @@ export class Game {
       const k = (8 - nearest) / 8;
       if (Math.sin(this.time * 47) + Math.sin(this.time * 23 + 1.3) > 1.7 - k * 1.7) inten *= 0.08;
     }
-    // autoexposicion: la ley del inverso del cuadrado quema las paredes cercanas, asi que
-    // se atenua el haz segun la distancia al muro que tiene delante
-    // varios rayos a lo ancho del haz y segun la mirada (no el cuerpo): una pared lateral
-    // pegada a la camara tambien entra en el cono y es la que se quema
-    let wallD = 6;
-    for (const off of [-0.5, -0.25, 0, 0.25, 0.5]) {
+    // un muro pegado a la cara no se quema: el haz cede un poco segun lo que tenga delante (varios rayos a lo ancho)
+    let wallD = 9;
+    const aimX = -Math.sin(p.viewYaw), aimZ = -Math.cos(p.viewYaw);
+    for (const off of [-0.3, 0, 0.3]) {
       const a = p.viewYaw + off;
-      wallD = Math.min(wallD, rayDistance(sim.maze, p.x, p.z, -Math.sin(a), -Math.cos(a), 6));
+      const d = rayDistance(sim.maze, p.x, p.z, -Math.sin(a), -Math.cos(a), 9);
+      wallD = off === 0 ? Math.min(wallD, d) : Math.min(wallD, d * 1.6);
     }
     this.headDist += (wallD - this.headDist) * Math.min(1, dt * 8);
-    inten *= clamp(Math.pow(this.headDist / 4.5, 1.5), 0.18, 1);
-    head.intensity = p.lightOn && this.phase !== "dying" ? inten : 0;
-    this.glow.position.set(origin.x, K.EYE_H + 0.1, origin.z);
-    this.glow.intensity = sim.powered ? 10 + Math.sin(this.time * 12) * 3 : 1.8;
-    this.glow.color.setHex(sim.powered ? 0xffe05a : 0xffd23a);
-    this.glow.distance = sim.powered ? 9 : 4.5;
+    inten *= clamp(Math.pow(this.headDist / 3.2, 0.7), 0.45, 1);
+    if (this.phase === "menu") inten *= this.lightsMul;
+    const lit = p.lightOn && this.phase !== "dying" ? inten : 0;
+    head.intensity = lit;
+    // el haz en el aire (polvo, neblina, vapor) y su rebote en lo que ilumina
+    const beam = lfUniforms.uBeamCol.value.copy(head.color).multiplyScalar(lit);
+    lfUniforms.uBeamPos.value.copy(head.position);
+    lfUniforms.uBeamDir.value.copy(this.headTarget.position).sub(head.position).normalize();
+    lfUniforms.uLfGain.value.w = tp ? 0 : BEAM_HAZE * (1 + this.darkness * 0.6 + sim.steamExposure * 3);
+    this.bounceColor.copy(beam);
+    const hit = Math.max(0.4, Math.min(this.headDist, 7) - 0.5);
+    this.bounce.x = p.x + aimX * hit; this.bounce.z = p.z + aimZ * hit;
+    this.bounce.level = lit > 0 ? 0.02 * clamp(1.6 - this.headDist / 8, 0.4, 1.4) : 0;
   }
 
   private updateFx(dt = 0): void {
@@ -1452,10 +1622,6 @@ export class Game {
     fx.blur = clamp(ex * 0.88 + (sim.hidden ? sim.hideThreat * 0.22 : 0) + st * 0.28, 0, 1);
     fx.vignette = clamp((22 - p.battery) / 22, 0, 1) * 0.5 + (p.invuln > 0 ? 0.25 : 0) + this.darkness * 0.22 + (sim.hidden ? 0.4 : 0) + st * 0.48 + ex * 0.52 + dd;
     fx.desaturate = Math.max(t * 0.28 + ex * 0.34 + st * 0.45, dd);
-    if (st > 0.05) {
-      fx.flashColor = [0.85, 0.82, 0.78];
-      fx.flash = Math.max(fx.flash, st * 0.26);
-    }
     fx.brightness = this.settings.brightness;
     fx.grain = 0.05 + t * 0.07 + st * 0.05 + ex * 0.04;
     if (this.phase !== "dying" && this.phase !== "levelclear") fx.glitch = Math.max(fx.glitch, t * 0.06);
@@ -1479,7 +1645,7 @@ export class Game {
     const p = sim.player;
     const s: HudState = {
       score: sim.score,
-      highScore: Math.max(this.progress.highScore, sim.score),
+      highScore: Math.max(this.record, sim.score),
       lives: sim.lives,
       maxLives: Math.max(sim.lives, this.run ? DIFFICULTIES[this.run.diff].lives : sim.lives),
       dotsLeft: sim.remainingDots,
@@ -1487,7 +1653,7 @@ export class Game {
       levelLabel: `${this.level.subtitle} · ${this.level.name}`,
       stamina: p.stamina / K.STAMINA_MAX,
       battery: p.battery / K.BATTERY_MAX,
-      bite: 1 - sim.biteCd / BITE_COOLDOWN,
+      bite: 1 - sim.biteCd / sim.biteCooldown,
       exhausted: p.exhausted,
       lightOn: p.lightOn,
       powerFrac: sim.powered ? sim.frightTimer / Math.max(0.01, sim.frightTotal) : 0,
@@ -1506,7 +1672,11 @@ export class Game {
       sonar: p.sonarOpen,
       exitOpen: sim.exitUnlocked,
       exitDir: this.exitDirection(),
-      fruitName: sim.fruit.active ? this.level.fruitName : null,
+      streakMult: sim.streakMult,
+      streakTime: sim.streak > 0 ? clamp(sim.streakT / sim.streakWindow, 0, 1) : 0,
+      streakNext: streakProgress(sim.streak),
+      exposure: sim.exposure,
+      fruitName: sim.fruit.active ? FRUIT_NAMES[this.level.fruit] : null,
       muted: this.settings.muted,
       interactHint: sim.interactHint,
     };
@@ -1560,6 +1730,7 @@ export class Game {
     const size = this.renderer.getSize(new THREE.Vector2());
     this.particles.setScale(size.y * this.renderer.getPixelRatio(), this.rig.camera.fov);
     this.smoke.setScale(size.y * this.renderer.getPixelRatio(), this.rig.camera.fov);
+    this.dust?.setScale(size.y * this.renderer.getPixelRatio(), this.rig.camera.fov);
     applyFx(this.finalPass, this.fx, size.x * this.renderer.getPixelRatio(), size.y * this.renderer.getPixelRatio());
     this.composer.render(dt);
   }

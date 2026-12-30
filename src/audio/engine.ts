@@ -22,6 +22,9 @@ const MIX = {
   screamerFlash: 0.95, scareHit: 0.9, pickup: 0.5, switchOn: 0.6, hide: 0.7, dread: 0.6, flashlight: 0.6, fruit: 0.5, wake: 0.6, pant: 1.1,
 } as const;
 
+/** Eventos que el navegador acepta como gesto para desbloquear el audio. */
+const GESTURES = new Set(["keydown", "pointerdown", "pointerup", "touchend", "click"]);
+
 /** Buffer elegido a mano desde el panel F9 (clave nueva: la automatica de la version anterior se ignora). */
 const LATENCY_KEY = "umbral.audio.latency.v2";
 /** Opciones del panel F9: nombre y `latencyHint` (Chrome recorta los numericos a ~0,17 a 0,19 s). */
@@ -33,6 +36,11 @@ function loadLatency(): AudioContextLatencyCategory | number {
     if (v > 0 && v <= 0.5) return v;
   } catch { /* sin almacenamiento */ }
   return "playback";
+}
+
+/** Pide reanudar el contexto. Sobre uno cerrado (o si el navegador se niega) la promesa se rechaza: se ignora, el vigilante decide. */
+function wake(ctx: AudioContext): void {
+  if (ctx.state !== "closed") ctx.resume().catch(() => { /* bloqueado hasta el proximo gesto */ });
 }
 
 /** Pico de salida por debajo del cual se considera silencio (-80 dB). */
@@ -89,6 +97,12 @@ export class HorrorAudio implements GameAudio {
   private visChangedAt = 0;
   private lastChoppyNote = -100;
   private quietRebuilds = 0;
+  private badFor = 0;
+  /** El contexto se quedo parado: hay que crear otro, pero solo con un gesto del usuario reciente (si no, nace bloqueado). */
+  private wantsFresh: string | null = null;
+  /** Se detectaron microcortes: voces de fantasma sin HRTF y solo las 2 mas cercanas. */
+  private lightSpatial = false;
+  private exhaustDuckAt = -1;
 
   /** `factory` y `assumeRunning` permiten pruebas con un OfflineAudioContext. */
   constructor(private factory?: () => AudioContext, private assumeRunning = false) {
@@ -188,7 +202,7 @@ export class HorrorAudio implements GameAudio {
     ctx.onstatechange = () => {
       recorder.event(`contexto: ${ctx.state}`);
       this.stateChangedAt = performance.now() / 1000;
-      if (ctx.state === "running") { this.everRan = true; this.unbindEarlyGestures(); }
+      if (ctx.state === "running") { this.everRan = true; this.wantsFresh = null; this.unbindEarlyGestures(); }
       if (this.wantRunning && ctx.state !== "running" && ctx.state !== "closed" && this.S?.ctx === ctx) {
         this.bindEarlyGestures();
         this.apply();
@@ -232,16 +246,32 @@ export class HorrorAudio implements GameAudio {
   private onVisibility = (): void => { this.visChangedAt = performance.now() / 1000; };
 
   /** Cualquier gesto del usuario es una oportunidad para reanudar un contexto que el navegador haya detenido. */
-  private kick = (): void => {
+  private kick = (e?: Event): void => {
     if (this.wantRunning) {
-      if (!this.S) {
+      if (this.wantsFresh && e?.isTrusted && GESTURES.has(e.type) && this.userActive !== false) {
+        this.freshContext();
+      } else if (!this.S) {
         this.resume();
       } else if (this.S.ctx.state !== "running") {
-        try { void this.S.ctx.resume(); } catch { /* noop */ }
+        wake(this.S.ctx);
         this.apply();
       }
     }
   };
+
+  /** Crea un contexto nuevo si el actual se quedo parado. Llamar solo dentro (o justo despues) de un gesto del usuario. */
+  private freshContext(): void {
+    const why = this.wantsFresh;
+    if (!why) return;
+    this.wantsFresh = null;
+    this.rebuild(why);
+  }
+
+  /** True si el navegador considera reciente el ultimo gesto: un contexto creado ahora puede sonar (null: no lo dice). */
+  private get userActive(): boolean | null {
+    const ua = typeof navigator !== "undefined" ? (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation : undefined;
+    return ua ? ua.isActive : null;
+  }
 
   /** Vigilante (1 Hz): reanuda, cura, reconstruye si hace falta y deja una linea en el registro de vuelo. */
   private watch(): void {
@@ -260,14 +290,23 @@ export class HorrorAudio implements GameAudio {
       this.clockWall = 0;
       const visible = typeof document === "undefined" || document.visibilityState === "visible";
       this.notRunningFor = this.everRan && visible ? this.notRunningFor + 1 : 0;
+      // tras 5 s sin volver, el siguiente gesto crea un contexto nuevo en vez de insistir con el que no responde
+      if (this.notRunningFor >= 5) {
+        this.notRunningFor = 0;
+        this.wantsFresh = `el contexto sigue ${st}`;
+        if (this.userActive) this.freshContext();
+      }
       return;
     }
     this.notRunningFor = 0; this.everRan = true;
     if (this.clockStalled(S)) {
       this.heal(S);
-      try { void S.ctx.resume(); } catch { /* noop */ }
+      wake(S.ctx);
+      this.wantsFresh = "el reloj de audio no avanza";
+      if (this.userActive) this.freshContext();
       return;
     }
+    this.wantsFresh = null;
     this.noteChoppy(S);
     this.heal(S);
     // vacia los efectos que llegaron mientras el contexto estaba parado (si no son muy viejos)
@@ -346,12 +385,19 @@ export class HorrorAudio implements GameAudio {
   /**
    * Cuatro saltos en un minuto quedan anotados en el registro. No se cambia el buffer por cuenta propia: en un equipo
    * real (PipeWire) el buffer largo subio la latencia de salida de ~0,07 s a ~0,53 s sin eliminar los saltos.
+   * Lo que si se hace es quitar trabajo al hilo de audio: las voces de los fantasmas dejan de usar HRTF.
    */
   private noteChoppy(S: Synth): void {
     const wall = performance.now() / 1000;
     this.hiccups = this.hiccups.filter((t) => wall - t < 60);
     if (this.hiccups.length < 4 || wall - this.lastChoppyNote < 60) return;
     this.lastChoppyNote = wall;
+    if (!this.lightSpatial) {
+      // aligera el hilo de audio (sin tocar la latencia): la convolucion HRTF es lo mas caro que suena en partida
+      this.lightSpatial = true;
+      for (const v of this.voices.values()) v.setLight(true);
+      recorder.event("espacializacion ligera activada");
+    }
     recorder.event(`microcortes del reloj de audio: ${this.hiccups.length} en 60 s (base ${(S.ctx.baseLatency ?? 0).toFixed(3)} s, salida ${((S.ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0).toFixed(3)} s)`);
   }
 
@@ -380,7 +426,11 @@ export class HorrorAudio implements GameAudio {
     };
   }
 
-  /** Mide la salida: cura ganancias si hay NaN o silencio sostenido, sin destruir el AudioContext desbloqueado en movil. */
+  /**
+   * Mide la salida. Si hay NaN o silencio sostenido y curar las ganancias no basta, se monta un grafo nuevo SOBRE EL MISMO
+   * AudioContext: un filtro o la reverberacion con un NaN dentro no se recuperan solos, y un contexto nuevo fuera de un
+   * gesto naceria bloqueado en movil.
+   */
   private meter(dt: number): void {
     const S = this.S;
     if (!S || !this.wantRunning || S.ctx.state !== "running") { this.quietFor = 0; return; }
@@ -397,28 +447,40 @@ export class HorrorAudio implements GameAudio {
     if (bad) {
       S.removeMuffle();
       this.heal(S);
+      this.badFor += dt;
+      if (this.badFor >= 1) { this.badFor = 0; this.rebuild("salida con NaN", true); }
       return;
     }
+    this.badFor = 0;
     const audible = !this.muted && this.volume > 0.01;
     // silencios legitimos: ducking previo a un susto, muerte en curso (paso bajo y corte de capas)
     const excused = S.ducked || S.isMuffled || performance.now() / 1000 - this.lastDead < 8;
     if (peak >= QUIET_PEAK) { this.quietFor = 0; this.quietRebuilds = 0; return; }
     this.quietFor = audible && !excused ? this.quietFor + dt : 0;
-    // Cura ganancias si alguna colapso, pero NUNCA cierra el AudioContext desde el temporizador
+    // primero se curan las ganancias; si sigue mudo, grafo nuevo en el mismo contexto (como mucho 3 veces seguidas).
+    // NUNCA se cierra el AudioContext desde el temporizador.
     if (this.quietFor > 3 && !this.quietHealed) {
       this.quietHealed = true;
       this.heal(S);
+    } else if (this.quietFor > 6 && this.quietRebuilds < 3) {
+      this.quietRebuilds++;
+      this.quietHealed = false;
+      this.rebuild("silencio sostenido", true);
     }
     if (this.quietFor === 0) this.quietHealed = false;
   }
 
-  /** Crea un grafo nuevo (y un AudioContext nuevo) conservando volumen, silencio y tema. Nunca deja el motor sin grafo. */
-  private rebuild(reason: string): void {
+  /**
+   * Crea un grafo nuevo conservando volumen, silencio y tema. Nunca deja el motor sin grafo. Con `sameCtx` reutiliza el
+   * AudioContext actual (ya desbloqueado por el usuario); si no, abre uno nuevo y cierra el anterior.
+   */
+  private rebuild(reason: string, sameCtx = false): void {
     const now = typeof performance !== "undefined" ? performance.now() / 1000 : 0;
     if (now - this.lastRebuild < 8 || now - this.lastFail < 1) return;
     // el contexto nuevo se crea primero: si el navegador se niega, el motor sigue como estaba y se reintenta en 1 s
     let next: Synth;
-    try { next = new Synth(this.factory?.(), { latency: this.latency }); } catch (e) {
+    const reuse = sameCtx && this.S && this.S.ctx.state !== "closed" ? this.S.ctx : null;
+    try { next = new Synth(reuse ?? this.factory?.(), { latency: this.latency }); } catch (e) {
       this.lastFail = now;
       recorder.event(`reconstruccion fallida (${reason}): ${String((e as Error)?.message ?? e)}`);
       return;
@@ -429,11 +491,17 @@ export class HorrorAudio implements GameAudio {
     this.rebuilds++; this.lastReason = reason;
     this.clockWall = 0; this.stalledFor = 0; this.notRunningFor = 0;
     const old = this.S;
+    if (reuse) for (const stop of [() => this.ambience?.stop(0.05), () => this.drone?.dispose()]) { try { stop(); } catch { /* ya parado */ } }
     this.ambience = null; this.drone = null; this.siren = null; this.dread = null;
     this.bed?.dispose(); this.bed = null;
     for (const v of this.voices.values()) { try { v.dispose(); } catch { /* ya parado */ } }
     this.voices.clear();
-    if (old) { try { old.removeMuffle(); void old.ctx.close().catch(() => {}); } catch { /* ya cerrado */ } }
+    if (old) {
+      try {
+        if (reuse) old.detach();
+        else { old.removeMuffle(); void old.ctx.close().catch(() => {}); }
+      } catch { /* ya cerrado */ }
+    }
     this.quietFor = 0; this.pending = []; this.buf = null; this.lastPeak = 0;
     this.adopt(next);
     this.apply();
@@ -489,15 +557,18 @@ export class HorrorAudio implements GameAudio {
         exertion: f.exertion, tension: f.tension, running: f.running, exhausted: f.exhausted,
         hidden: f.hidden, hiddenNearGhost: f.hiddenNearGhost, holding: f.holding,
       });
-      if (f.exhausted) {
+      // agachar el fondo mientras falta el aire: 4 veces por segundo bastan (cada llamada reprograma 6 automatizaciones)
+      if (f.exhausted && S.now - this.exhaustDuckAt > 0.25) {
+        this.exhaustDuckAt = S.now;
         S.duck(0.28, 0.45);
       }
     }
     // suenan hasta los 3 fantasmas mas cercanos con espacializacion HRTF, oclusion y escucha agudizada al esconderse
-    const near = f.ghosts.length > 3 ? [...f.ghosts].sort((x, y) => x.dist - y.dist).slice(0, 3) : f.ghosts;
+    const voicesMax = this.lightSpatial ? 2 : 3;
+    const near = f.ghosts.length > voicesMax ? [...f.ghosts].sort((x, y) => x.dist - y.dist).slice(0, voicesMax) : f.ghosts;
     for (const g of near) {
       let v = this.voices.get(g.kind);
-      if (!v) { v = new GhostVoice(S, g.kind); this.voices.set(g.kind, v); }
+      if (!v) { v = new GhostVoice(S, g.kind); if (this.lightSpatial) v.setLight(true); this.voices.set(g.kind, v); }
       v.update(f.dt, g, f.tension, !!f.hidden);
     }
   }
@@ -555,6 +626,11 @@ export class HorrorAudio implements GameAudio {
   playScreamerFlash(strength = 1): void { this.with((S) => fx.screamerFlash(S, strength), MIX.screamerFlash); }
   duck(level: number, secs: number): void { this.S?.duck(level, secs); }
   playPickup(): void { this.with((S) => fx.pickup(S), MIX.pickup); }
+  playTape(who: number): void { this.with((S) => { S.duck(0.6, 3.6); fx.tape(S, who); }, MIX.pickup); }
+  playStreak(mult: number): void { this.with((S) => fx.streakUp(S, mult), MIX.pickup); }
+  playStreakLost(): void { this.with((S) => fx.streakLost(S), MIX.pickup); }
+  playNearMiss(): void { this.with((S) => fx.nearMiss(S), MIX.pickup); }
+  playPact(): void { this.with((S) => fx.pact(S), MIX.pickup); }
   playSwitch(): void { this.with((S) => fx.switchOn(S), MIX.switchOn); }
   playHide(inside: boolean): void { this.with((S) => fx.hide(S, inside), MIX.hide); }
   playGasp(): void { this.with((S) => fx.gasp(S), MIX.hide); }

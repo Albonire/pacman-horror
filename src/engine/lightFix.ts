@@ -23,6 +23,15 @@ export function applyLightFalloffFix(): void {
     needle,
     `1.0 / max( pow( lightDistance + ${LIGHT_CORE.toFixed(2)}, decayExponent ), 0.01 )`,
   );
+  // haz de una linterna real en vez de un cono con borde suave: nucleo caliente, corona debil y derrame tenue.
+  // Solo hay un foco en la escena (la linterna), asi que se puede cambiar el chunk para todos.
+  const spot = "return smoothstep( coneCosine, penumbraCosine, angleCosine );";
+  if (THREE.ShaderChunk.lights_pars_begin.includes(spot)) {
+    THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(spot, `
+      float r2 = clamp( ( 1.0 - angleCosine ) / ( 1.0 - coneCosine ), 0.0, 1.0 );
+      float r = sqrt( r2 );
+      return 0.78 * max( 0.0, exp( - r2 * 7.0 ) - 0.0009 ) + 0.22 * ( 1.0 - smoothstep( 0.62, 1.0, r ) ) + 0.05 * exp( - pow( ( r - 0.56 ) / 0.07, 2.0 ) ) * step( coneCosine, angleCosine );`);
+  }
   applied = true;
 }
 

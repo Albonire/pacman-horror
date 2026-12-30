@@ -3,10 +3,13 @@
 
 import * as THREE from "three";
 import { drawGhostFace, FACE_COLORS, type FaceKind, type FaceMood } from "../gfx/faces";
-import { fbmField, hash2, smoothstep } from "../gfx/noise";
-import { Surface, blendPx, makeCanvas, shadePx, toTexture, type TexSet } from "../gfx/texkit";
+import { buildCloth, foldAt, foldPhase, laceTexture } from "../gfx/ghostCloth";
+import { hash2, mix, smoothstep } from "../gfx/noise";
+import { disposeTexSet, makeCanvas, toTexture, type TexSet } from "../gfx/texkit";
 import type { GhostMode } from "../sim/ghost";
-import { sharedUniforms } from "./materials";
+import { applyLightField, type FieldOptions } from "./lightField";
+import { emberMaterial, sharedUniforms } from "./materials";
+import { curve, Sculpt } from "./sculpt";
 
 interface Spec {
   r: number; // radio del domo
@@ -22,6 +25,9 @@ interface Spec {
   translucent: boolean;
 }
 
+/** Brillo propio de la tela: casi nada. El volumen lo dan el campo de luz, la linterna y el contorno (`uRim`). */
+const BODY_GLOW = 0.035;
+
 const SPECS: Record<FaceKind, Spec> = {
   0: { r: 0.5, ry: 0.62, H: 2.5, hemBase: 0.18, flare: 0.1, waves: 7, amp: 0.32, body: [132, 14, 14], armLen: 1.05, armed: true, translucent: false },
   1: { r: 0.54, ry: 0.6, H: 1.95, hemBase: 0.12, flare: 0.34, waves: 9, amp: 0.2, body: [208, 148, 166], armLen: 0, armed: false, translucent: false },
@@ -32,95 +38,69 @@ const SPECS: Record<FaceKind, Spec> = {
 const CLOTH_CACHE = new Map<number, TexSet>();
 function clothTexture(kind: FaceKind): TexSet {
   let t = CLOTH_CACHE.get(kind);
-  if (!t) { t = buildCloth(kind); CLOTH_CACHE.set(kind, t); }
+  if (!t) { t = buildCloth(kind, SPECS[kind].body, SPECS[kind].waves); CLOTH_CACHE.set(kind, t); }
   return t;
 }
+let lace: THREE.Texture | null = null;
 
-function buildCloth(kind: FaceKind): TexSet {
-  const sp = SPECS[kind];
-  const W = 256, H = 512;
-  const S = new Surface(W, H, sp.body, 0.5, 0.8);
-  const folds = fbmField(W, H, 6, 3, 3, 40 + kind);
-  const stain = fbmField(W, H, 4, 6, 5, 50 + kind);
-  const grime = fbmField(W, H, 18, 24, 3, 60 + kind);
-  S.pass((i, x, y, d, hg, rg) => {
-    const u = x / W, v = y / H;
-    const fold = Math.sin(u * Math.PI * 2 * 7 + folds[i] * 3.2 + v * 2.0);
-    shadePx(d, i, 0.78 + 0.22 * (fold * 0.5 + 0.5));
-    hg[i] = 0.5 + fold * 0.18 + (grime[i] - 0.5) * 0.12;
-    const st = smoothstep(0.52, 0.72, stain[i]);
-    blendPx(d, i, 26, 14, 10, st * 0.55);
-    // suciedad en el bajo y gradiente de la tela
-    shadePx(d, i, 1 - smoothstep(0.55, 1, v) * 0.35);
-    // manchas de sangre
-    if (kind === 0 || kind === 3) {
-      const b = smoothstep(0.7, 0.8, grime[i]) * smoothstep(0.35, 0.8, v);
-      blendPx(d, i, 70, 0, 4, b * 0.6);
-    }
-    // costuras cosidas
-    if (Math.abs(((u * 6) % 1) - 0.5) < 0.01 && hash2(x, y >> 3, kind) > 0.35) { shadePx(d, i, 0.6); hg[i] -= 0.08; }
-    rg[i] = 0.75 + (grime[i] - 0.5) * 0.3;
-  });
-  return S.build(2.4);
-}
-
-function sheetGeometry(sp: Spec, segs = 44): THREE.BufferGeometry {
-  const rings: { y: (phi: number) => number; r: (phi: number) => number; hem: number; v: number }[] = [];
-  const domeBase = sp.H - sp.ry; // y del ecuador del domo
-  const D = 12;
-  for (let i = 0; i <= D; i++) {
-    const th = (i / D) * (Math.PI / 2);
-    rings.push({ y: () => domeBase + sp.ry * Math.cos(th), r: () => Math.max(0.0001, sp.r * Math.sin(th)), hem: 0, v: i / D * 0.4 });
-  }
-  const B = 14;
-  for (let j = 1; j <= B; j++) {
-    const t = j / B;
-    const hemY = (phi: number) => {
-      const s = Math.abs(Math.cos((sp.waves * phi) / 2));
-      return sp.hemBase + sp.amp * (1 - Math.pow(s, 0.65));
-    };
-    rings.push({
-      y: (phi) => domeBase + (hemY(phi) - domeBase) * t,
-      r: () => sp.r * (1 + sp.flare * Math.pow(t, 1.4)),
-      hem: Math.pow(t, 2),
-      v: 0.4 + t * 0.6,
-    });
-  }
-  const pos: number[] = [], uv: number[] = [], hem: number[] = [], idx: number[] = [];
-  for (let k = 0; k < rings.length; k++) {
+/**
+ * Sabana sobre una cabeza: domo, hombros y una falda con pliegues de verdad que se abren hacia el bajo. `from` y `to`
+ * recortan un sector (el velo de Pinky), `puff` lo separa del cuerpo y `reach` dice hasta donde baja.
+ */
+function sheetGeometry(sp: Spec, segs = 96, from = 0, to = Math.PI * 2, puff = 1, reach = 1): THREE.BufferGeometry {
+  const domeBase = sp.H - sp.ry, D = 12, B = 15, rows = D + B + 1;
+  const pos: number[] = [], uv: number[] = [], hem: number[] = [], folds: number[] = [], idx: number[] = [];
+  for (let k = 0; k < rows; k++) {
+    const th = (Math.min(k, D) / D) * (Math.PI / 2), t = (Math.max(0, k - D) / B) * reach;
     for (let s = 0; s <= segs; s++) {
-      const phi = (s / segs) * Math.PI * 2;
-      const ring = rings[k];
-      const r = ring.r(phi);
-      pos.push(-Math.cos(phi) * r, ring.y(phi), Math.sin(phi) * r);
-      uv.push(s / segs, 1 - ring.v);
-      hem.push(ring.hem);
+      const phi = from + (s / segs) * (to - from), cos = Math.cos(phi), front = Math.max(0, Math.sin(phi));
+      const f = foldAt(sp.waves, phi), hemY = sp.hemBase + sp.amp * (1 - Math.pow(Math.abs(Math.cos((sp.waves * foldPhase(sp.waves, phi)) / 2)), 0.65));
+      let r = sp.r * puff, y = domeBase;
+      if (k <= D) { r *= Math.max(0.0002, Math.sin(th)); y += sp.ry * puff * Math.cos(th); } else {
+        // el pecho queda casi liso y los pliegues crecen hacia abajo
+        r *= (1 + sp.flare * Math.pow(t, 1.4)) * (1 + f * 0.13 * Math.pow(t, 0.8) * (1 - 0.6 * front * (1 - t))) + (sp.armed ? 0.13 * cos * cos * Math.exp(-(((t - 0.09) / 0.11) ** 2)) : 0);
+        y += (hemY - domeBase) * t;
+      }
+      pos.push(-cos * r, y, Math.sin(phi) * r);
+      uv.push(phi / (Math.PI * 2), 1 - (k <= D ? (k / D) * 0.4 : 0.4 + t * 0.6));
+      hem.push(t * t);
+      folds.push(f * smoothstep(0, 0.4, t));
     }
   }
   const stride = segs + 1;
-  for (let k = 0; k < rings.length - 1; k++) {
-    for (let s = 0; s < segs; s++) {
-      const a = k * stride + s, b = a + 1, c = a + stride, d = c + 1;
-      idx.push(a, c, b, b, c, d);
-    }
-  }
+  for (let k = 0; k < rows - 1; k++) for (let s = 0; s < segs; s++) { const a = k * stride + s, c = a + stride; idx.push(a, c, a + 1, a + 1, c, c + 1); }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   g.setAttribute("aHem", new THREE.Float32BufferAttribute(hem, 1));
+  g.setAttribute("aFold", new THREE.Float32BufferAttribute(folds, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   // unir normales de la costura
   const n = g.getAttribute("normal") as THREE.BufferAttribute;
-  for (let k = 0; k < rings.length; k++) {
-    const a = k * stride, b = k * stride + segs;
-    const nx = (n.getX(a) + n.getX(b)) / 2, ny = (n.getY(a) + n.getY(b)) / 2, nz = (n.getZ(a) + n.getZ(b)) / 2;
-    const l = Math.hypot(nx, ny, nz) || 1;
+  if (to - from > 6.28) for (let k = 0; k < rows; k++) {
+    const a = k * stride, b = a + segs;
+    const nx = n.getX(a) + n.getX(b), ny = n.getY(a) + n.getY(b), nz = n.getZ(a) + n.getZ(b), l = Math.hypot(nx, ny, nz) || 1;
     n.setXYZ(a, nx / l, ny / l, nz / l);
     n.setXYZ(b, nx / l, ny / l, nz / l);
   }
   g.computeBoundingSphere();
   return g;
+}
+
+/** Brazo en los huesos: hombro, codo y muneca marcados, y una mano de dedos demasiado largos. */
+function armGeometry(len: number, skin: number, nail: number, seed: number): { upper: THREE.BufferGeometry; fore: THREE.BufferGeometry; elbow: number } {
+  const up = len * 0.5, lo = len * 0.55, u = new Sculpt(seed, false), f = new Sculpt(seed + 1, false), v = (k: number) => 0.8 + hash2(k, 1, seed) * 0.4;
+  const flesh = (o: THREE.Color, x: number, y: number, z: number) => { o.set(skin).multiplyScalar(0.72 + 0.5 * hash2(Math.round(x * 90), Math.round(y * 60), Math.round(z * 90) + seed)); };
+  u.tube(curve([[0, 0.03, 0], [0.008, -up * 0.5, 0.012], [0, -up, 0]], 10), (t) => mix(0.058, 0.027, smoothstep(0, 0.45, t)) + 0.017 * smoothstep(0.72, 1, t), flesh, 8);
+  f.tube(curve([[0, 0.015, 0], [-0.006, -lo * 0.5, -0.008], [0, -lo, 0]], 10), (t) => mix(0.044, 0.021, smoothstep(0, 0.4, t)) + 0.01 * smoothstep(0.82, 1, t), flesh, 8);
+  f.add(new THREE.SphereGeometry(0.046, 10, 8), flesh, { at: [0, -lo - 0.035, 0.002], scale: [1, 1.2, 0.5] }, [0.3, 0.3]);
+  for (let k = 0; k < 5; k++) {
+    const thumb = k === 4, x = thumb ? 0.042 : (k - 1.5) * 0.023, l = thumb ? 0.13 : (0.2 + 0.03 * (1.5 - Math.abs(k - 1.5))) * v(k), y0 = -lo - (thumb ? 0.02 : 0.075);
+    f.tube(curve([[x, y0, 0], [x * 1.7, y0 - l * 0.42, 0.024], [x * 2.1, y0 - l * 0.8, 0.012], [x * 2.0, y0 - l * 1.25, -0.03]], 10),
+      (t) => (t < 0.72 ? 0.0105 + 0.003 * Math.exp(-(((t - 0.38) / 0.06) ** 2)) : mix(0.0095, 0.0008, (t - 0.72) / 0.28)), (o, _x, y) => { if (y < y0 - l * 0.88) o.set(nail); else o.set(skin).multiplyScalar(0.85); }, 6);
+  }
+  return { upper: u.geometry(), fore: f.geometry(), elbow: up };
 }
 
 const FACE_CACHE = new Map<string, THREE.CanvasTexture>();
@@ -140,8 +120,10 @@ function faceTexture(kind: FaceKind, mood: FaceMood): THREE.CanvasTexture {
 export function disposeFaceCache(): void {
   for (const t of FACE_CACHE.values()) t.dispose();
   FACE_CACHE.clear();
-  for (const t of CLOTH_CACHE.values()) { t.map.dispose(); t.normal.dispose(); t.rough.dispose(); }
+  for (const t of CLOTH_CACHE.values()) disposeTexSet(t);
   CLOTH_CACHE.clear();
+  lace?.dispose();
+  lace = null;
 }
 
 /** Lo minimo que la vista necesita de un fantasma (la simulacion o una aparicion falsa). */
@@ -167,12 +149,19 @@ export class GhostView {
   private patch: THREE.Mesh;
   private patchMat: THREE.MeshStandardMaterial;
   private pupils: THREE.Mesh[] = [];
-  private pupilMat: THREE.MeshStandardMaterial;
+  private pupilMat: THREE.MeshBasicMaterial;
+  private readonly pupilHue = new THREE.Color();
   private eyeBalls: THREE.Group;
   private arms: { root: THREE.Group; fore: THREE.Group }[] = [];
   private extras = new THREE.Group();
   private orbs: THREE.Mesh[] = [];
-  private uniforms = { uTime: sharedUniforms.uTime, uWaves: { value: 7 }, uSway: { value: 1 }, uTremble: { value: 0 } };
+  private readonly tmpC = new THREE.Color();
+  private uniforms = {
+    uTime: sharedUniforms.uTime, uWaves: { value: 7 }, uSway: { value: 1 }, uTremble: { value: 0 },
+    /** Color del contorno y del resplandor que sube desde el bajo de la sabana. */
+    uRim: { value: new THREE.Color(0, 0, 0) },
+    uInner: { value: 0 },
+  };
   private phase: Phase = "dormant";
   private yawSmooth = 0;
   private yawInit = false;
@@ -185,7 +174,7 @@ export class GhostView {
   lightIntensity = 0;
   alertness = 0; // 0..1 cuanto lo "ve" el jugador, para audio/efectos
 
-  constructor(kind: FaceKind) {
+  constructor(kind: FaceKind, field: FieldOptions = { dir: true, steps: 3 }) {
     this.kind = kind;
     const sp = SPECS[kind];
     this.sp = sp;
@@ -196,7 +185,7 @@ export class GhostView {
     this.bodyMat = new THREE.MeshStandardMaterial({
       map: this.cloth.map, normalMap: this.cloth.normal, roughnessMap: this.cloth.rough, roughness: 1,
       side: THREE.DoubleSide,
-      emissive: new THREE.Color(FACE_COLORS[kind].glow).multiplyScalar(0.18), emissiveIntensity: 1,
+      emissive: new THREE.Color(FACE_COLORS[kind].glow).multiplyScalar(BODY_GLOW), emissiveIntensity: 1,
       transparent: sp.translucent, opacity: sp.translucent ? 0.8 : 1,
     });
     this.bodyMat.onBeforeCompile = (shader) => {
@@ -204,16 +193,35 @@ export class GhostView {
       shader.uniforms.uWaves = this.uniforms.uWaves;
       shader.uniforms.uSway = this.uniforms.uSway;
       shader.uniforms.uTremble = this.uniforms.uTremble;
+      shader.uniforms.uRim = this.uniforms.uRim;
+      shader.uniforms.uInner = this.uniforms.uInner;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aHem;\nuniform float uTime, uWaves, uSway, uTremble;")
+        .replace("#include <common>", "#include <common>\nattribute float aHem, aFold;\nvarying float vHem;\nvarying float vFold;\nuniform float uTime, uWaves, uSway, uTremble;")
         .replace("#include <begin_vertex>", `#include <begin_vertex>
+          vHem = aHem; vFold = aFold;
           float ang = atan(position.z, -position.x);
           float w = sin(uTime * 3.4 + ang * uWaves * 0.5 + aHem * 2.0);
           transformed.y += w * 0.07 * aHem * uSway;
-          transformed.x += sin(uTime * 1.7 + position.y * 2.0) * 0.045 * aHem * uSway + sin(uTime * 41.0 + position.y * 9.0) * 0.012 * uTremble;
-          transformed.z += cos(uTime * 1.3 + position.y * 2.4) * 0.045 * aHem * uSway + cos(uTime * 37.0 + position.y * 8.0) * 0.012 * uTremble;`);
+          // el aire baja por la falda hinchando los pliegues
+          transformed.xz += normal.xz * sin(uTime * 2.6 + ang * 3.0 + position.y * 3.2) * 0.032 * aHem * uSway;
+          transformed.x += sin(uTime * 1.7 + position.y * 2.0) * 0.045 * aHem * uSway + sin(uTime * 41.0 + position.y * 9.0) * 0.02 * aHem * uTremble;
+          transformed.z += cos(uTime * 1.3 + position.y * 2.4) * 0.045 * aHem * uSway + cos(uTime * 37.0 + position.y * 8.0) * 0.02 * aHem * uTremble;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vHem;\nvarying float vFold;\nuniform vec3 uRim;\nuniform float uInner;")
+        .replace("#include <map_fragment>", `#include <map_fragment>
+          // la altura viaja en el alfa: cero es un roto. El fondo de los pliegues recoge menos luz
+          if (sampledDiffuseColor.a < 0.1) discard;
+          diffuseColor.a = opacity;
+          diffuseColor.rgb *= 0.72 + 0.28 * smoothstep(-0.9, 0.6, vFold);`)
+        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+          {
+            float facing = abs(dot(normalize(vViewPosition), normal));
+            float rim = pow(1.0 - facing, 3.2);
+            totalEmissiveRadiance += uRim * (rim + uInner * vHem * vHem * (0.35 + 0.65 * hemFace()));
+          }`)
+        .replace("void main() {", "float hemFace() { return gl_FrontFacing ? 0.25 : 1.0; }\nvoid main() {");
     };
-    this.bodyMat.customProgramCacheKey = () => "ghostbody";
+    this.bodyMat.customProgramCacheKey = () => "ghostbody3";
     this.body = new THREE.Mesh(sheetGeometry(sp), this.bodyMat);
     this.body.castShadow = true;
     this.group.add(this.body);
@@ -232,7 +240,8 @@ export class GhostView {
     this.group.add(this.patch);
 
     // pupilas brillantes en las cuencas (Inky las lleva pintadas en la textura)
-    this.pupilMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: this.glowColor, emissiveIntensity: 3.2, roughness: 0.2 });
+    this.pupilMat = emberMaterial(0xffffff);
+    this.pupilHue.copy(this.glowColor).multiplyScalar(1.2).lerp(new THREE.Color(1, 0.86, 0.7), 0.3);
     if (kind !== 2) {
       const sockets: [number, number][] = [[170, 205], [342, 205]];
       for (const [cx, cy] of sockets) {
@@ -251,12 +260,18 @@ export class GhostView {
     // modo "comido": solo dos globos oculares
     this.eyeBalls = new THREE.Group();
     for (const sx of [-1, 1]) {
-      const eb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 10), new THREE.MeshStandardMaterial({ color: 0xf4eee4, emissive: 0x887766, emissiveIntensity: 0.9, roughness: 0.2 }));
-      eb.position.set(sx * 0.16, 0, 0);
-      const pu = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0x0a0505 }));
-      pu.position.set(0, 0, 0.1);
-      eb.add(pu);
-      this.eyeBalls.add(eb);
+      const e = new Sculpt(7 + sx, false), iris = this.glowColor.clone().multiplyScalar(1.6);
+      // el polo de la esfera mira al frente: ahi se juntan los anillos y el iris sale nitido
+      e.add(new THREE.SphereGeometry(0.12, 28, 44).rotateX(Math.PI / 2), (o, x, y, z) => {
+        const a = Math.acos(Math.min(1, z / 0.12)), n = hash2(Math.round(Math.atan2(y, x) * 4.456), 3, 5);
+        if (a < 0.3) o.setRGB(0.01, 0.005, 0.005); else if (a < 0.56) o.copy(iris).multiplyScalar(0.5 + n * 0.7);
+        else o.setRGB(0.95, 0.9, 0.8).lerp(this.tmpC.setRGB(0.6, 0.06, 0.05), smoothstep(1.1, 2.4, a + n * 0.7));
+      }, { at: [sx * 0.16, 0, 0], rot: [0, sx * 0.06, 0] }, [1, 1]);
+      // el nervio arrastra detras
+      e.tube(curve([[sx * 0.16, 0, -0.1], [sx * 0.15, -0.05, -0.24], [sx * 0.19, -0.02, -0.38], [sx * 0.13, -0.12, -0.55]], 14), (t) => 0.026 - 0.021 * t, (o) => { o.setRGB(0.5, 0.05, 0.05); }, 6);
+      const mat = emberMaterial(0xffffff);
+      mat.vertexColors = true;
+      this.eyeBalls.add(new THREE.Mesh(e.geometry(), mat));
     }
     this.eyeBalls.position.y = 1.2;
     this.eyeBalls.visible = false;
@@ -264,58 +279,48 @@ export class GhostView {
 
     this.buildExtras(kind);
     this.group.add(this.extras);
+    applyLightField(this.group, field);
     this.setPhase("dormant", true);
   }
 
   private buildExtras(kind: FaceKind): void {
     const sp = this.sp;
-    const clothDark = new THREE.MeshStandardMaterial({ color: new THREE.Color(`rgb(${sp.body.map((c) => Math.round(c * 0.55)).join(",")})`), roughness: 0.9 });
     if (sp.armed) {
+      const skin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }), sleeve = new THREE.MeshStandardMaterial({ map: this.cloth.map, normalMap: this.cloth.normal, color: 0xc4c0c0, roughness: 0.85, side: THREE.DoubleSide });
+      const arm = armGeometry(sp.armLen, kind === 0 ? 0x3a1a15 : 0x5a3d28, kind === 0 ? 0x0c0606 : 0xd8c8a0, 90 + kind);
+      // manga de la misma tela, con el hombro redondo y el bajo hecho jirones
+      const cuff = new THREE.LatheGeometry([[0.004, 0.075], [0.05, 0.062], [0.082, 0.02], [0.088, -0.08], [0.1, -0.5], [0.122, -0.86], [0.135, -1.08]].map(([r, y]) => new THREE.Vector2(r, y > 0 ? y : y * arm.elbow)), 24), p = cuff.attributes.position, uv = cuff.attributes.uv;
+      for (let i = 0; i < p.count; i++) {
+        const t = Math.max(0, -p.getY(i) / arm.elbow), a = Math.atan2(p.getZ(i), p.getX(i)), k = 1 + 0.17 * t * Math.cos(a * 5 + 1);
+        p.setXYZ(i, p.getX(i) * k, p.getY(i) - (t > 1 ? 0.15 * hash2((Math.round(a * 3.82) + 24) % 24, 2, kind) : 0), p.getZ(i) * k);
+        uv.setXY(i, 0.52 + uv.getX(i) * 0.4, 0.62 - t * 0.2);
+      }
+      cuff.computeVertexNormals();
       for (const sx of [-1, 1]) {
-        const root = new THREE.Group();
-        root.position.set(sx * (sp.r * 0.95), sp.H - sp.ry - 0.15, 0.02);
-        const upLen = sp.armLen * 0.5, loLen = sp.armLen * 0.55;
-        const up = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.036, upLen, 8), clothDark);
-        up.position.y = -upLen / 2;
-        up.castShadow = true;
-        const fore = new THREE.Group();
-        fore.position.y = -upLen;
-        const lo = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.024, loLen, 8), clothDark);
-        lo.position.y = -loLen / 2;
-        fore.add(lo);
-        // garras
-        const clawMat = new THREE.MeshStandardMaterial({ color: kind === 0 ? 0x1a1010 : 0xe8dcc4, roughness: 0.4 });
-        for (let c = 0; c < 4; c++) {
-          const claw = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.2, 5), clawMat);
-          claw.position.set((c - 1.5) * 0.026, -loLen - 0.07, 0);
-          claw.rotation.z = (c - 1.5) * 0.07;
-          claw.rotation.x = Math.PI;
-          fore.add(claw);
-        }
-        root.add(up, fore);
+        const root = new THREE.Group(), fore = new THREE.Group();
+        root.position.set(sx * sp.r * 0.97, sp.H - sp.ry - 0.15, 0.02);
+        const up = new THREE.Mesh(arm.upper, skin), rag = new THREE.Mesh(cuff, sleeve);
+        up.castShadow = rag.castShadow = true;
+        fore.position.y = -arm.elbow;
+        fore.add(new THREE.Mesh(arm.fore, skin));
+        fore.scale.x = sx; // el pulgar, hacia dentro
+        root.add(up, rag, fore);
         this.extras.add(root);
         this.arms.push({ root, fore });
       }
     }
     if (kind === 1) {
-      // velo: tira translucida que cae desde la nuca
-      const veil = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.9, 1.7, 8, 12),
-        new THREE.MeshStandardMaterial({ color: 0xf2dce4, transparent: true, opacity: 0.55, side: THREE.DoubleSide, roughness: 0.9 }),
-      );
-      veil.position.set(0, sp.H - 1.0, -sp.r * 0.95);
-      veil.rotation.x = 0.08;
-      this.extras.add(veil);
+      // velo de novia: cae desde la coronilla y deja la cara al aire
+      lace ??= laceTexture();
+      const open = 1.0, geo = sheetGeometry(sp, 60, Math.PI / 2 + open, Math.PI * 2.5 - open, 1.075, 0.62), uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 7, uv.getY(i) * 5);
+      this.extras.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: lace, transparent: true, opacity: 0.85, side: THREE.DoubleSide, roughness: 0.85, depthWrite: false })));
     }
     if (kind === 2) {
-      for (let i = 0; i < 3; i++) {
-        const o = new THREE.Mesh(
-          new THREE.SphereGeometry(0.07, 10, 8),
-          new THREE.MeshBasicMaterial({ color: 0x8ffcff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
-        );
-        this.extras.add(o);
-        this.orbs.push(o);
-      }
+      // gotas que no terminan de caer
+      const drop = new THREE.SphereGeometry(0.06, 14, 10), mat = emberMaterial(0x7fe6e8);
+      mat.transparent = true; mat.opacity = 0.8; mat.blending = THREE.AdditiveBlending; mat.depthWrite = false;
+      for (let i = 0; i < 3; i++) { const o = new THREE.Mesh(drop, mat); this.extras.add(o); this.orbs.push(o); }
     }
   }
 
@@ -339,8 +344,8 @@ export class GhostView {
     this.eyeBalls.visible = p === "eaten";
     const frightened = p === "frightened";
     this.bodyMat.color.set(frightened ? 0x3a4cc8 : 0xffffff);
-    this.bodyMat.emissive.copy(frightened ? new THREE.Color(0x2030a0) : new THREE.Color(FACE_COLORS[this.kind].glow).multiplyScalar(0.18));
-    this.bodyMat.emissiveIntensity = frightened ? 1.4 : 1;
+    this.bodyMat.emissive.copy(frightened ? new THREE.Color(0x2030a0) : new THREE.Color(FACE_COLORS[this.kind].glow).multiplyScalar(BODY_GLOW));
+    this.bodyMat.emissiveIntensity = frightened ? 0.35 : 1;
     this.uniforms.uTremble.value = frightened ? 1 : 0;
     this.uniforms.uSway.value = p === "frozen" ? 0.15 : p === "dormant" ? 0.35 : 1;
     this.setMood(p === "dormant" ? "calm" : p === "frightened" ? "scared" : p === "hunt" || p === "startled" ? "angry" : "calm");
@@ -378,7 +383,8 @@ export class GhostView {
     // posicion y orientacion
     this.bob += dt * (phase === "dormant" ? 0.9 : 2.2);
     const hover = (this.kind === 2 ? 0.28 : 0.12) + Math.sin(this.bob) * (phase === "dormant" ? 0.02 : 0.07);
-    this.group.position.set(g.x, hover, g.z);
+    const shake = phase === "frightened" ? 0.012 : 0;
+    this.group.position.set(g.x + Math.sin(time * 41) * shake, hover, g.z + Math.cos(time * 37) * shake);
     let targetYaw = g.yaw;
     if (phase === "dormant" || phase === "startled" || phase === "frozen") targetYaw = Math.atan2(dx, dz);
     else if (dist < 6) targetYaw = Math.atan2(dx, dz);
@@ -407,7 +413,7 @@ export class GhostView {
       const pulse = phase === "hunt" ? 1 + 0.25 * Math.sin(time * 9 + i) : phase === "frightened" ? 0.55 : 1;
       pu.scale.setScalar(pulse * (phase === "startled" ? 1.4 : 1));
     }
-    this.pupilMat.emissiveIntensity = phase === "frightened" ? 0.8 : phase === "dormant" ? 0 : 3.2 + (phase === "hunt" ? Math.sin(time * 7) * 0.6 : 0);
+    this.pupilMat.color.copy(this.pupilHue).multiplyScalar(phase === "frightened" ? 0.9 : phase === "dormant" ? 0 : 2.6 + (phase === "hunt" ? Math.sin(time * 7) * 0.5 : 0));
 
     // brazos
     for (let i = 0; i < this.arms.length; i++) {
@@ -436,7 +442,7 @@ export class GhostView {
 
     // transparencias: parpadeo del poder
     const blink = phase === "frightened" && frightLow ? (Math.sin(time * 16) > 0 ? 1 : 0) : 0;
-    this.bodyMat.emissiveIntensity = phase === "frightened" ? 1.2 + blink * 2.2 : 1;
+    this.bodyMat.emissiveIntensity = phase === "frightened" ? 0.35 + blink * 1.6 : 1;
     if (phase === "frightened" && frightLow) this.bodyMat.color.set(blink ? 0xffffff : 0x3a4cc8);
 
     // sombra: cuerpo negro sin cara ni brillo propio; solo los ojos delatan que mira
@@ -444,6 +450,8 @@ export class GhostView {
       this.bodyMat.color.set(0x000000);
       this.bodyMat.emissive.set(0x240508); // reborde rojo muy tenue: se adivina el contorno en la oscuridad
       this.bodyMat.emissiveIntensity = 1;
+      this.uniforms.uRim.value.setRGB(0.05, 0.006, 0.008);
+      this.uniforms.uInner.value = 0;
       this.patch.visible = false;
       this.extras.visible = false;
       this.lightIntensity = 0;
@@ -458,6 +466,11 @@ export class GhostView {
     else if (phase === "frozen") li = 3;
     else if (phase === "dormant") li = 0.6;
     this.lightIntensity = li;
+    // contorno: del color del fantasma, mas vivo cuando caza; azul y palpitante cuando huye
+    const rim = phase === "hunt" ? 0.5 + 0.1 * Math.sin(time * 7) : phase === "startled" ? 0.9 : phase === "frozen" ? 0.4 : phase === "frightened" ? 0.8 + blink : 0.12;
+    if (phase === "frightened") this.uniforms.uRim.value.setRGB(0.16, 0.24, 1).multiplyScalar(rim);
+    else this.uniforms.uRim.value.copy(this.glowColor).multiplyScalar(rim * this.ghostly);
+    this.uniforms.uInner.value = phase === "hunt" ? 0.9 : phase === "startled" ? 1.4 : 0.45;
   }
 
   /** Altura del centro de la cara respecto al suelo del fantasma. */

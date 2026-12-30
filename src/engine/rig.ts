@@ -37,6 +37,8 @@ export class CameraRig {
   override: { pos: THREE.Vector3; target: THREE.Vector3; fov: number; roll: number } | null = null;
   headBob = true;
 
+  private tpDist = 2.6;
+
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(60, aspect, 0.06, 140);
     this.camera.fov = this.vfov(this.baseFov);
@@ -99,11 +101,16 @@ export class CameraRig {
       cam.position.set(p.x + rx * bobX, this.eyeH + bobY, p.z + rz * bobX);
       cam.rotation.set(pitch, yaw, rollWalk + this.roll + sr);
     } else {
-      // tercera persona: detras y arriba, acortada si hay un muro
+      // tercera persona: detras y arriba. Con un muro a la espalda se acerca, baja y se inclina para no perder a Pac-Man
       const fx = -Math.sin(p.viewYaw), fz = -Math.cos(p.viewYaw);
-      const dist = Math.max(0.5, rayDistance(maze, p.x, p.z, -fx, -fz, 2.9) - 0.3);
-      cam.position.set(p.x - fx * dist, K.EYE_H + 0.95 + bobY * 0.5 + Math.max(0, -this.pitch) * 1.2, p.z - fz * dist);
-      cam.rotation.set(Math.min(0.3, pitch * 0.6 - 0.18), yaw, this.roll + sr);
+      const room = Math.max(0.55, rayDistance(maze, p.x, p.z, -fx, -fz, 3) - 0.28);
+      // acercarse es inmediato (nunca atraviesa un muro); alejarse, suave
+      this.tpDist = room < this.tpDist ? room : this.tpDist + (room - this.tpDist) * Math.min(1, dt * 3.5);
+      const dist = this.tpDist;
+      const up = K.EYE_H + 0.3 + 0.24 * dist + bobY * 0.5 + Math.max(0, -this.pitch) * 0.9;
+      const toBody = Math.atan2(up - 0.5, dist);
+      cam.position.set(p.x - fx * dist, up, p.z - fz * dist);
+      cam.rotation.set(Math.min(0.3, pitch * 0.6 - Math.min(0.62, Math.max(0.1, toBody - 0.3))), yaw, this.roll + sr);
     }
 
     // FOV: base + correr - tension + golpe

@@ -506,3 +506,45 @@ export function mazeShift(S: Synth, x: number, y: number, z: number): void {
   S.noise({ kind: "pink", bp: 340, bp1: 180, q: 3.0, dur: 0.85, vol: 0.35, a: 0.1, dest: p });
 }
 
+
+/** Cinta de casete: tecla, siseo y una voz que se intuye pero no se entiende (`who` cambia el tono de cada hablante). */
+export function tape(S: Synth, who: number): void {
+  const t0 = S.now;
+  S.noise({ kind: "brown", lp: 900, dur: 0.07, vol: 0.8, a: 0.001 });
+  S.noise({ bp: 2600, q: 2, dur: 0.05, vol: 0.4, a: 0.001, t: t0 + 0.06 });
+  S.noise({ kind: "pink", bp: 3800, q: 0.6, dur: 5.6, vol: 0.075, a: 0.25, t: t0 + 0.2 });
+  const base = [104, 196, 138, 88][who % 4];
+  let t = t0 + 0.55;
+  while (t < t0 + 5) {
+    const d = 0.09 + rnd() * 0.13;
+    const f = base * (0.88 + rnd() * 0.3);
+    S.tone({ type: "sawtooth", f0: f, f1: f * (0.86 + rnd() * 0.2), dur: d, vol: 0.34, bp: 480 + rnd() * 1100, q: 2.6, a: 0.02, t });
+    t += d + (rnd() < 0.24 ? 0.26 + rnd() * 0.2 : 0.03 + rnd() * 0.05);
+  }
+  S.noise({ kind: "brown", lp: 800, dur: 0.08, vol: 0.7, a: 0.001, t: t0 + 5.7 });
+}
+
+/** La racha sube: dos notas de recreativa algo desafinadas, cada escalon mas arriba y mas tenso. */
+export function streakUp(S: Synth, mult: number): void {
+  const root = 233 * Math.pow(2, (mult - 2) * 3 / 12);
+  S.tone({ type: "square", f0: root, dur: 0.12, vol: 0.1, lp: 2200, send: 0.3 });
+  S.tone({ type: "square", f0: root * 1.5, dur: 0.26, vol: 0.12, lp: 2600, t: S.now + 0.09, send: 0.5, detune: -14 });
+  S.tone({ f0: 70 + mult * 8, f1: 46, dur: 0.22, vol: 0.4 });
+}
+
+export function streakLost(S: Synth): void {
+  S.tone({ type: "square", f0: 233, f1: 98, dur: 0.38, vol: 0.09, lp: 1200, send: 0.35 });
+}
+
+/** Por un pelo: el aire que se corta junto a la oreja. */
+export function nearMiss(S: Synth): void {
+  S.noise({ kind: "pink", bp: 420, bp1: 2900, q: 1.4, dur: 0.2, vol: 0.6, a: 0.03 });
+  S.noise({ kind: "pink", bp: 2900, bp1: 320, q: 1.4, dur: 0.42, vol: 0.5, a: 0.02, t: S.now + 0.16, send: 0.4 });
+  S.tone({ f0: 120, f1: 40, dur: 0.4, vol: 0.55 });
+}
+
+/** Firmar un pacto: campana grave y un rasgueo de pluma. */
+export function pact(S: Synth): void {
+  S.noise({ bp: 3000, bp1: 1700, q: 3, dur: 0.26, vol: 0.25, a: 0.02 });
+  for (const [f, v] of [[73, 0.7], [146.8, 0.24], [174.6, 0.18], [311, 0.09]] as const) S.tone({ f0: f, f1: f * 0.985, dur: 2.6, vol: v, a: 0.004, t: S.now + 0.2, send: 0.7 });
+}

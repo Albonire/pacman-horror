@@ -1,5 +1,6 @@
 // Controlador imperativo del HUD: el motor llama a update() cada frame; solo se toca el DOM cuando cambia un valor.
 
+import type { Tape } from "../config/tapes";
 import type { HudApi, HudState } from "../engine/types";
 
 const pad = (n: number, w = 6) => String(Math.max(0, Math.floor(n))).padStart(w, "0");
@@ -28,7 +29,8 @@ export class HudController implements HudApi {
     this.root = root;
     for (const n of ["score", "high", "level", "nodes", "lives", "stamina", "battery", "bite", "staminaLabel", "batteryLabel",
       "power", "powerFill", "message", "hint", "radar", "popups", "vignette", "flash", "exit", "fruit", "mute", "cam",
-      "crosshair", "hide", "heartGame", "hideTitle", "heartLabel", "heartStress", "heartZone", "heartCursor", "exitArrow"]) {
+      "crosshair", "hide", "heartGame", "hideTitle", "heartLabel", "heartStress", "heartZone", "heartCursor", "exitArrow",
+      "streak", "streakMult", "streakTime", "streakNext", "eye", "tape", "tapeHead", "tapeText"]) {
       this.el[n] = q(root, n);
     }
     for (const n of ["touchInteractLabel", "touchSonarLabel"]) {
@@ -81,14 +83,14 @@ export class HudController implements HudApi {
       e.bite.classList.toggle("bar-ready", bi >= 100);
       this.root.dataset.biteReady = bi >= 100 ? "1" : "0";
     });
-    this.set("power", "power", s.powerFrac > 0 ? "1" : "0", (v) => { e.power.style.opacity = v; });
+    this.set("power", "power", s.powerFrac > 0 ? "1" : "0", (v) => { e.power.dataset.on = v; });
     if (s.powerFrac > 0) {
       (e.powerFill as HTMLElement).style.width = `${Math.round(s.powerFrac * 100)}%`;
       e.powerFill.classList.toggle("blink", s.powerLow);
     }
     this.set("fruit", "fruit", s.fruitName ?? "", (v) => {
       e.fruit.textContent = v ? `${v} DISPONIBLE` : "";
-      e.fruit.style.opacity = v ? "1" : "0";
+      e.fruit.dataset.on = v ? "1" : "0";
     });
     this.set("cam", "cam", `${s.camera}|${s.hidden}|${s.hideKind ?? ""}`, () => {
       const hideTag =
@@ -117,6 +119,7 @@ export class HudController implements HudApi {
           v === "leave" ? "SALIR" :
           v === "switch" ? "LUZ" :
           v === "hide" ? "ESCONDER" :
+          v === "tape" ? "CINTA" :
           "USAR";
       }
     });
@@ -154,8 +157,24 @@ export class HudController implements HudApi {
     // flecha de la salida: se mueve a saltos de 3 grados
     const ed = s.exitDir;
     this.set("exitArrow", "exitArrow", ed === null ? "off" : String(Math.round((ed * 180) / Math.PI / 3) * 3), (v) => {
-      e.exitArrow.style.opacity = v === "off" ? "0" : "1";
-      if (v !== "off") e.exitArrow.style.transform = `translateX(-50%) rotate(${v}deg)`;
+      e.exitArrow.dataset.on = v === "off" ? "0" : "1";
+      if (v !== "off") e.exitArrow.style.transform = `rotate(${v}deg)`;
+    });
+    // racha: aparece en cuanto hay algo que perder
+    const showStreak = s.streakTime > 0 && (s.streakMult > 1 || s.streakNext >= 0.4);
+    this.set("streak", "streak", showStreak ? "1" : "0", (v) => { e.streak.dataset.on = v; });
+    if (showStreak) {
+      this.set("streakMult", "streakMult", String(s.streakMult), (v) => {
+        e.streakMult.textContent = `RACHA x${v}`;
+        e.streak.dataset.mult = v;
+      });
+      this.set("streakTime", "streakTime", String(Math.round(s.streakTime * 25) * 4), (v) => { e.streakTime.style.width = `${v}%`; e.streak.dataset.low = Number(v) < 35 ? "1" : "0"; });
+      this.set("streakNext", "streakNext", String(Math.round(s.streakNext * 50) * 2), (v) => { e.streakNext.style.width = `${v}%`; });
+    }
+    // ojo: cuanto mas abierto, desde mas lejos te ven
+    this.set("eye", "eye", (Math.round(s.exposure * 10) / 10).toFixed(1), (v) => {
+      e.eye.style.setProperty("--open", String(Math.max(0.06, Number(v))));
+      e.eye.dataset.seen = Number(v) >= 0.95 ? "1" : "0";
     });
     this.set("mute", "mute", String(s.muted), (v) => { e.mute.style.opacity = v === "true" ? "1" : "0"; });
   }
@@ -198,6 +217,19 @@ export class HudController implements HudApi {
       this.el.hint.style.opacity = v ? "1" : "0";
     });
   }
+
+  /** Subtitulo de la cinta: entra, se queda lo que dura la lectura y se va. */
+  showTape(t: Tape | null, found = 0, total = 0, seconds = 10): void {
+    const e = this.el;
+    if (this.tapeTimer !== null) window.clearTimeout(this.tapeTimer);
+    this.tapeTimer = null;
+    e.tape.dataset.on = t ? "1" : "0";
+    if (!t) return;
+    e.tapeHead.textContent = `CINTA ${found}/${total} · ${t.who} · ${t.title}`;
+    e.tapeText.textContent = t.text;
+    this.tapeTimer = window.setTimeout(() => { e.tape.dataset.on = "0"; }, seconds * 1000);
+  }
+  private tapeTimer: number | null = null;
 
   setSonarVisible(v: boolean): void {
     this.set("radar", "radar", String(v), (x) => { this.el.radar.style.opacity = x === "true" ? "1" : "0"; });

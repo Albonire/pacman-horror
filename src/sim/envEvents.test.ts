@@ -5,6 +5,9 @@ import { UNREACHABLE } from "./maze";
 import { NO_INPUT } from "./player";
 import { Simulation } from "./simulation";
 
+/** Se come dos de cada tres nodos, como quien ya lleva medio nivel limpio. */
+const eatMost = (sim: Simulation): void => { for (let c = 0; c < sim.dotGrid.length; c++) if (c % 3) sim.dotGrid[c] = 0; };
+
 describe("Eventos Ambientales Dinámicos", () => {
   it("genera válvulas de vapor válidas y ejecuta el ciclo idle -> warning -> erupting con daño y ralentización", () => {
     const sim = new Simulation({ level: CAMPAIGN[0], difficulty: DIFFICULTIES.normal });
@@ -90,6 +93,9 @@ describe("Eventos Ambientales Dinámicos", () => {
       sim.player.x = cw.x;
       sim.player.z = cw.z;
 
+      // con todo por comer no hay por donde cerrar: el laberinto solo cambia donde ya has pasado
+      expect(sim.tryMazeShift(true)).toBeNull();
+      eatMost(sim);
       const shift = sim.tryMazeShift(true);
       expect(shift).not.toBeNull();
       if (!shift) continue;
@@ -129,5 +135,43 @@ describe("Eventos Ambientales Dinámicos", () => {
     expect(easySim.envScale).toBeLessThan(normalSim.envScale);
     expect(normalSim.envScale).toBeLessThan(nightmareSim.envScale);
     expect(nightmareSim.envScale).toBeLessThanOrEqual(oneLifeSim.envScale);
+  });
+
+  it("tras muchos cambios de pasillo ningun fantasma, patrulla ni punto queda dentro de un muro", () => {
+    for (const level of CAMPAIGN) {
+      const sim = new Simulation({ level, difficulty: DIFFICULTIES.nightmare });
+      const center = sim.maze.nearestWalkable([Math.floor(sim.maze.W / 2), Math.floor(sim.maze.H / 2)]);
+      const cw = sim.maze.cellToWorld(center[0], center[1]);
+      eatMost(sim);
+      let shifts = 0;
+      for (let i = 0; i < 25; i++) {
+        sim.player.x = cw.x; sim.player.z = cw.z; sim.player.invuln = 99;
+        for (let k = 0; k < 12; k++) sim.update(0.05, NO_INPUT);
+        if (sim.tryMazeShift(true)) shifts++;
+        for (const g of sim.ghosts) {
+          expect(sim.maze.isWalkable(g.cx, g.cy)).toBe(true);
+          if (g.moving) expect(sim.maze.isWalkable(g.cx + g.dx, g.cy + g.dy)).toBe(true);
+        }
+        for (const q of sim.patrolWaypoints) expect(sim.maze.isWalkable(q[0], q[1])).toBe(true);
+        for (let y = 0; y < sim.maze.H; y++) for (let x = 0; x < sim.maze.W; x++) {
+          if (sim.dotGrid[y * sim.maze.W + x]) expect(sim.maze.ch(x, y)).not.toBe("#");
+        }
+      }
+      expect(shifts).toBeGreaterThan(5);
+    }
+  });
+
+  it("ningun nodo cambia de sitio ni vuelve a salir por mucho que cambien los pasillos", () => {
+    for (const level of CAMPAIGN) {
+      const sim = new Simulation({ level, difficulty: DIFFICULTIES.normal });
+      eatMost(sim);
+      const [cx, cy] = sim.maze.nearestWalkable([Math.floor(sim.maze.W / 2), Math.floor(sim.maze.H / 2)]), w = sim.maze.cellToWorld(cx, cy);
+      sim.player.x = w.x; sim.player.z = w.z;
+      const before = Array.from(sim.dotGrid);
+      let shifts = 0;
+      for (let i = 0; i < 25; i++) if (sim.tryMazeShift(true)) shifts++;
+      expect(shifts).toBeGreaterThan(5);
+      expect(Array.from(sim.dotGrid)).toEqual(before);
+    }
   });
 });
